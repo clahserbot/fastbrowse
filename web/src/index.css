@@ -1,0 +1,181 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html:not(.dark) {
+    color-scheme: light;
+  }
+
+  body {
+    @apply bg-zinc-100 text-zinc-900 dark:bg-[#0b0d12] dark:text-zinc-100;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(120, 125, 140, 0.45) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgba(120, 125, 140, 0.4);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgba(150, 155, 170, 0.65);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+}
+
+/* Hide scrollbars on horizontally scrolling strips (tab bar). */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Markdown preview */
+.md-body h1 {
+  @apply text-2xl font-semibold mt-6 mb-3 pb-2 border-b border-zinc-200 dark:border-zinc-800;
+}
+.md-body h2 {
+  @apply text-xl font-semibold mt-6 mb-3 pb-1 border-b border-zinc-200 dark:border-zinc-800;
+}
+.md-body h3 {
+  @apply text-lg font-semibold mt-5 mb-2;
+}
+.md-body p {
+  @apply my-3 leading-7;
+}
+.md-body ul {
+  @apply list-disc pl-6 my-3 space-y-1;
+}
+.md-body ol {
+  @apply list-decimal pl-6 my-3 space-y-1;
+}
+.md-body blockquote {
+  @apply border-l-4 border-sky-500/60 pl-4 italic text-zinc-600 dark:text-zinc-400 my-4;
+}
+.md-body pre {
+  @apply bg-zinc-900 text-zinc-100 rounded-lg p-4 overflow-x-auto my-4 text-sm;
+}
+.md-body code {
+  @apply font-mono text-[0.9em];
+}
+.md-body :not(pre) > code {
+  @apply bg-zinc-200/80 dark:bg-zinc-800 px-1.5 py-0.5 rounded;
+}
+.md-body a {
+  @apply text-sky-600 dark:text-sky-400 underline underline-offset-2;
+}
+.md-body table {
+  @apply border-collapse my-4 w-full text-sm;
+}
+.md-body th,
+.md-body td {
+  @apply border border-zinc-300 dark:border-zinc-700 px-3 py-1.5;
+}
+.md-body img {
+  @apply max-w-full rounded;
+}
+.md-body hr {
+  @apply my-6 border-zinc-300 dark:border-zinc-700;
+}
+
+/* highlight.js — compact dark/light theme */
+.hljs {
+  color: inherit;
+}
+.hljs-comment,
+.hljs-quote {
+  color: #6b7280;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag {
+  color: #c084fc;
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: #86efac;
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet {
+  color: #fbbf24;
+}
+.hljs-title,
+.hljs-section,
+.hljs-function .hljs-title {
+  color: #60a5fa;
+}
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in {
+  color: #38bdf8;
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable {
+  color: #f0abfc;
+}
+.hljs-meta {
+  color: #94a3b8;
+}
+.hljs-deletion {
+  color: #fca5a5;
+}
+html:not(.dark) .hljs-comment,
+html:not(.dark) .hljs-quote {
+  color: #6b7280;
+}
+html:not(.dark) .hljs-keyword,
+html:not(.dark) .hljs-selector-tag,
+html:not(.dark) .hljs-literal {
+  color: #7c3aed;
+}
+html:not(.dark) .hljs-string,
+html:not(.dark) .hljs-regexp {
+  color: #15803d;
+}
+html:not(.dark) .hljs-number,
+html:not(.dark) .hljs-symbol {
+  color: #b45309;
+}
+html:not(.dark) .hljs-title,
+html:not(.dark) .hljs-section {
+  color: #1d4ed8;
+}
+html:not(.dark) .hljs-type,
+html:not(.dark) .hljs-built_in {
+  color: #0369a1;
+}
+html:not(.dark) .hljs-attr,
+html:not(.dark) .hljs-variable {
+  color: #a21caf;
+}
