@@ -134,7 +134,15 @@ pub async fn stream(
         mode
     };
 
-    let args = video::stream_args(&t.abs, effective, t_sec, &quality, &state.hw, info.hdr);
+    let args = video::stream_args(
+        &t.abs,
+        effective,
+        t_sec,
+        &quality,
+        &state.hw,
+        info.hdr,
+        info.audio_codec.as_deref().unwrap_or_default(),
+    );
     let mut cmd = tokio::process::Command::new("ffmpeg");
     cmd.args(&args)
         .stdin(std::process::Stdio::null())

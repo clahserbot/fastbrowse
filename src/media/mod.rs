@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod folder;
+pub mod heif;
 pub mod image;
 pub mod video;
 
@@ -30,6 +31,57 @@ pub async fn ffmpeg_output(args: Vec<OsString>, token: &CancelToken) -> AppResul
     let child = cmd
         .spawn()
         .map_err(|e| AppError::internal(format!("ffmpeg spawn failed: {e}")))?;
+    let run = async move {
+        let out = child.wait_with_output().await?;
+        if out.status.success() {
+            Ok(Bytes::from(out.stdout))
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(AppError::internal(format!(
+                "ffmpeg failed ({}): {}",
+                out.status.code().unwrap_or(-1),
+                first_error_line(&err)
+            )))
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(AppError::Cancelled),
+        res = run => res,
+    }
+}
+
+/// Run `ffmpeg` with the given arguments, feeding `input` on stdin.
+///
+/// Used for the raw HEVC / AV1 streams that come out of a HEIF container:
+/// FFmpeg has no HEIF demuxer, but it decodes both codecs happily.
+pub async fn ffmpeg_output_stdin(
+    args: Vec<OsString>,
+    input: Vec<u8>,
+    token: &CancelToken,
+) -> AppResult<Bytes> {
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::internal(format!("ffmpeg spawn failed: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let tok = token.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let buf = input;
+            tokio::select! {
+                biased;
+                _ = tok.cancelled() => {}
+                res = stdin.write_all(&buf) => { let _ = res; }
+            }
+            let _ = stdin.shutdown().await;
+        });
+    }
     let run = async move {
         let out = child.wait_with_output().await?;
         if out.status.success() {

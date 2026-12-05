@@ -541,8 +541,14 @@ fn audio_browser_ok(codec: &str) -> bool {
     matches!(codec, "aac" | "mp3" | "opus" | "vorbis" | "flac" | "alac" | "mp4a")
 }
 
+/// Containers a browser can play directly.
+///
+/// QuickTime (`.mov`) is deliberately *not* in this list: only Safari plays
+/// QuickTime containers, while Chrome and Firefox reject them even when they
+/// can decode the codec inside. Handing a `.mov` to the browser as-is is what
+/// makes a video show its thumbnail and then never play.
 fn container_browser_ok(ext: &str) -> bool {
-    matches!(ext, "mp4" | "m4v" | "webm" | "mov" | "ogv")
+    matches!(ext, "mp4" | "m4v" | "webm" | "ogv")
 }
 
 /// Decide Direct Play vs. zero-CPU Remux vs. Transcode.
@@ -635,6 +641,7 @@ pub fn stream_args(
     q: &str,
     hw: &HwAccel,
     hdr: bool,
+    audio_codec: &str,
 ) -> Vec<OsString> {
     let input = abs.as_os_str().to_os_string();
     let fmp4: Vec<OsString> = vec![
@@ -661,12 +668,19 @@ pub fn stream_args(
             args.push("0:a:0?".into());
             args.push("-c:v".into());
             args.push("copy".into());
-            args.push("-c:a".into());
-            args.push("aac".into());
-            args.push("-b:a".into());
-            args.push("192k".into());
-            args.push("-ac".into());
-            args.push("2".into());
+            if matches!(audio_codec, "aac" | "mp4a") {
+                // AAC is exactly what a browser wants: copy it instead of
+                // re-encoding, so a remux stays free of CPU work.
+                args.push("-c:a".into());
+                args.push("copy".into());
+            } else {
+                args.push("-c:a".into());
+                args.push("aac".into());
+                args.push("-b:a".into());
+                args.push("192k".into());
+                args.push("-ac".into());
+                args.push("2".into());
+            }
         }
         _ => {
             let h = quality_height(q);
@@ -713,8 +727,11 @@ pub fn stream_args(
                     args.push("zerolatency".into());
                     args.push("-crf".into());
                     args.push("23".into());
+                    // A keyframe every 24 frames (~0.8 s) keeps the first
+                    // fragment - and therefore the first picture - close to
+                    // the start of the stream.
                     args.push("-g".into());
-                    args.push("48".into());
+                    args.push("24".into());
                 }
             }
             args.push("-pix_fmt".into());
@@ -731,11 +748,25 @@ pub fn stream_args(
     args
 }
 
+/// Scale filter for the live video pipeline.
+///
+/// The quality names describe the *short* side of the picture, so "1080p"
+/// means 1920x1080 for a landscape video and 1080x1920 for a portrait phone
+/// video. Capping the long side instead (what the thumbnail filter does) would
+/// halve a 1080p video down to 1080x608.
+fn video_scale(max_h: u32) -> (String, String) {
+    (
+        format!("'if(gt(iw,ih),-2,min({max_h},iw))'"),
+        format!("'if(gt(iw,ih),min({max_h},ih),-2)'"),
+    )
+}
+
 fn transcode_filter(max_h: u32, hw: &HwAccel, hdr: bool) -> String {
-    let scale = match hw.kind {
-        HwKind::Vaapi => format!("scale_vaapi=w=-2:h='min({max_h},ih)':format=nv12"),
-        HwKind::Nvdec => format!("scale_cuda=-2:{max_h}"),
-        HwKind::Qsv => format!("scale_qsv=w=-2:h='min({max_h},ih)':format=nv12"),
+    let (w, h) = video_scale(max_h);
+    match hw.kind {
+        HwKind::Vaapi => format!("scale_vaapi=w={w}:h={h}:format=nv12"),
+        HwKind::Nvdec => format!("scale_cuda=w={w}:h={h}"),
+        HwKind::Qsv => format!("scale_qsv=w={w}:h={h}:format=nv12"),
         HwKind::None => {
             if hdr {
                 // PQ/HLG → BT.709 tone map when zscale is compiled in, otherwise
@@ -743,14 +774,13 @@ fn transcode_filter(max_h: u32, hw: &HwAccel, hdr: bool) -> String {
                 format!(
                     "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
                      zscale=t=bt709:m=bt709:r=tv,format=yuv420p,\
-                     scale='if(gt(iw,ih),-2,trunc(iw*{max_h}/ih/2)*2)':'if(gt(iw,ih),trunc(ih*{max_h}/iw/2)*2,{max_h})':flags=fast_bilinear"
+                     scale=w={w}:h={h}:flags=fast_bilinear"
                 )
             } else {
-                scale_filter(max_h, "fast_bilinear")
+                format!("scale=w={w}:h={h}:flags=fast_bilinear")
             }
         }
-    };
-    scale
+    }
 }
 
 #[cfg(test)]
@@ -797,7 +827,15 @@ mod tests {
             &HwAccel::cpu(),
         );
         assert_eq!(plan.tier, "remux");
-        let args = stream_args(Path::new("/x/a.mkv"), "remux", 12.5, "720p", &HwAccel::cpu(), false);
+        let args = stream_args(
+        Path::new("/x/a.mkv"),
+        "remux",
+        12.5,
+        "720p",
+        &HwAccel::cpu(),
+        false,
+        "aac",
+    );
         let joined = args
             .iter()
             .map(|a| a.to_string_lossy().to_string())
@@ -870,7 +908,15 @@ mod tests {
             encoder: Some("h264_nvenc".into()),
             device: None,
         };
-        let args = stream_args(Path::new("/x/a.mkv"), "transcode", 0.0, "720p", &hw, false);
+        let args = stream_args(
+        Path::new("/x/a.mkv"),
+        "transcode",
+        0.0,
+        "720p",
+        &hw,
+        false,
+        "aac",
+    );
         let joined = args
             .iter()
             .map(|a| a.to_string_lossy().to_string())

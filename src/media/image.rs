@@ -18,7 +18,7 @@ use bytes::Bytes;
 
 use crate::error::{AppError, AppResult};
 use crate::lanes::CancelToken;
-use crate::media::{ffmpeg_output, is_webp, scale_filter, webp_output_args};
+use crate::media::{ffmpeg_output, ffmpeg_output_stdin, heif, is_webp, scale_filter, webp_output_args};
 use crate::util::{extension_of, MediaKind};
 
 /// Thumbnail presets (`sm`, `md`, `lg`).
@@ -78,9 +78,19 @@ pub async fn render(
         }
     }
 
-    if MediaKind::from_path(abs) == MediaKind::Heic && heif_cli().is_some() {
-        if let Ok(b) = heif_via_cli(abs, max_side, quality, tmp_dir, token).await {
-            return Ok(b);
+    if MediaKind::from_path(abs) == MediaKind::Heic {
+        // Tier 2: read the HEIF container ourselves and hand the raw HEVC/AV1
+        // stream to ffmpeg. A stock ffmpeg has no HEIF demuxer at all, so the
+        // picture has to be pulled out of the container first.
+        match heif_via_ffmpeg(abs, max_side, quality, token).await {
+            Ok(b) => return Ok(b),
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            Err(e) => tracing::debug!("heif decode failed for {}: {e}", abs.display()),
+        }
+        if heif_cli().is_some() {
+            if let Ok(b) = heif_via_cli(abs, max_side, quality, tmp_dir, token).await {
+                return Ok(b);
+            }
         }
     }
 
@@ -839,6 +849,349 @@ fn largest_jpeg_blob(data: &[u8], min_len: usize) -> Option<(usize, usize)> {
 // HEIC fallbacks
 // ---------------------------------------------------------------------------
 
+/// Decode a HEIC file by parsing the HEIF container ourselves and handing the
+/// raw HEVC / AV1 stream to ffmpeg.
+///
+/// FFmpeg's stock build cannot demux HEIF ("moov atom not found"), so the
+/// picture has to be taken out of the container first. [`crate::media::heif`]
+/// does exactly that and returns the primary item as an Annex-B HEVC stream
+/// (or an OBU stream for AVIF), which ffmpeg decodes natively - no system
+/// libheif required.
+async fn heif_via_ffmpeg(
+    abs: &Path,
+    max_side: u32,
+    quality: u8,
+    token: &CancelToken,
+) -> AppResult<Bytes> {
+    let data = tokio::fs::read(abs).await?;
+    let pic = heif::parse(&data)
+        .ok_or_else(|| AppError::Unsupported("not a readable HEIF image".into()))?;
+    tracing::debug!(
+        "heif: {}x{} rotation {} layers {}",
+        pic.width,
+        pic.height,
+        pic.rotation,
+        pic.layers.len()
+    );
+    if pic.layers.len() > 1 {
+        return heif_grid_to_webp(pic, max_side, quality, token).await;
+    }
+    let rotation = pic.rotation;
+    let layer = pic
+        .layers
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::Unsupported("empty HEIF picture".into()))?;
+    match layer.codec {
+        heif::Codec::Embedded => {
+            let tok = token.clone();
+            let payload = layer.data;
+            tokio::task::spawn_blocking(move || {
+                embedded_to_webp(&payload, rotation, max_side, quality, &tok)
+            })
+            .await
+            .map_err(AppError::from)?
+        }
+        heif::Codec::Hevc | heif::Codec::Av1 => {
+            let demuxer = if layer.codec == heif::Codec::Hevc {
+                "hevc"
+            } else {
+                "obu"
+            };
+            let mut args: Vec<std::ffi::OsString> = vec![
+                "-hide_banner".into(),
+                "-loglevel".into(),
+                "error".into(),
+                "-f".into(),
+                demuxer.into(),
+                "-i".into(),
+                "pipe:0".into(),
+                "-vf".into(),
+                heif_filter(rotation, max_side).into(),
+            ];
+            args.extend(webp_output_args(quality));
+            let out = ffmpeg_output_stdin(args, layer.data, token).await?;
+            if !is_webp(&out) {
+                return Err(AppError::Unsupported("heic decode produced no image".into()));
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Decode the tiles of a grid picture and stitch them back together.
+///
+/// Messengers such as WhatsApp re-encode large photos as a `grid` of tiles
+/// instead of one huge intra frame; the tiles are ordinary items, so each one
+/// is decoded on its own and then pasted into the assembled picture.
+async fn heif_grid_to_webp(
+    pic: heif::Picture,
+    max_side: u32,
+    quality: u8,
+    token: &CancelToken,
+) -> AppResult<Bytes> {
+    // The tiles are decoded in parallel: each one is a separate ffmpeg run
+    // and a grid of a large photo has dozens of them.
+    use futures::StreamExt;
+    let tok = token.clone();
+    let (rows, cols) = pic.grid.unwrap_or((1, 1));
+    let width = pic.width;
+    let height = pic.height;
+    let count = pic.layers.len();
+    let mut stream = futures::stream::iter(pic.layers)
+        .map(move |layer| layer_to_rgba(layer, tok.clone()))
+        .buffered(6);
+    let mut tiles: Vec<(Vec<u8>, u32, u32)> = Vec::with_capacity(count);
+    while let Some(tile) = stream.next().await {
+        tiles.push(tile?);
+    }
+    let tok = token.clone();
+    tokio::task::spawn_blocking(move || {
+        stitch_to_webp(
+            &tiles,
+            rows as usize,
+            cols as usize,
+            width,
+            height,
+            max_side,
+            quality,
+            &tok,
+        )
+    })
+    .await
+    .map_err(AppError::from)?
+}
+
+/// Decode one layer into raw RGBA pixels.
+async fn layer_to_rgba(
+    layer: heif::Layer,
+    token: CancelToken,
+) -> AppResult<(Vec<u8>, u32, u32)> {
+    let heif::Layer {
+        codec,
+        width,
+        height,
+        data,
+    } = layer;
+    match codec {
+        heif::Codec::Embedded => {
+            let payload = data;
+            tokio::task::spawn_blocking(move || embedded_to_rgba(&payload, &token))
+                .await
+                .map_err(AppError::from)?
+        }
+        heif::Codec::Hevc | heif::Codec::Av1 => {
+            let demuxer = if codec == heif::Codec::Hevc {
+                "hevc"
+            } else {
+                "obu"
+            };
+            // Raw frames instead of PNG: a grid of a large photo has dozens
+            // of tiles, and PNG costs more than the decode itself.
+            let args: Vec<std::ffi::OsString> = vec![
+                "-hide_banner".into(),
+                "-loglevel".into(),
+                "error".into(),
+                "-f".into(),
+                demuxer.into(),
+                "-i".into(),
+                "pipe:0".into(),
+                "-frames:v".into(),
+                "1".into(),
+                "-an".into(),
+                "-f".into(),
+                "rawvideo".into(),
+                "-pix_fmt".into(),
+                "rgba".into(),
+                "pipe:1".into(),
+            ];
+            let raw = ffmpeg_output_stdin(args, data.clone(), &token).await?;
+            if width > 0 && height > 0 && raw.len() == (width as usize) * (height as usize) * 4 {
+                return Ok((raw.to_vec(), width, height));
+            }
+            // The declared size does not match what came out: fall back to
+            // PNG, which carries its own size.
+            let png = ffmpeg_output_stdin(png_args(demuxer), data, &token).await?;
+            tokio::task::spawn_blocking(move || {
+                let img = image::load_from_memory(&png)
+                    .map_err(|e| AppError::Unsupported(format!("tile decode: {e}")))?;
+                let rgba = img.into_rgba8();
+                let (w, h) = rgba.dimensions();
+                Ok((rgba.into_raw(), w, h))
+            })
+            .await
+            .map_err(AppError::from)?
+        }
+    }
+}
+
+/// The ffmpeg command line that decodes one coded frame into a PNG.
+fn png_args(demuxer: &str) -> Vec<std::ffi::OsString> {
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        demuxer.into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-frames:v".into(),
+        "1".into(),
+        "-an".into(),
+        "-c:v".into(),
+        "png".into(),
+        "-f".into(),
+        "image2".into(),
+        "pipe:1".into(),
+    ]
+}
+
+/// Paste the tiles of a grid into one picture and encode it as WebP.
+///
+/// The tiles cover the assembled picture exactly, so each one is scaled to
+/// its cell before it is pasted - the tiles of such a picture usually overlap
+/// a little, and the overlap is simply overwritten by the next tile.
+fn stitch_to_webp(
+    tiles: &[(Vec<u8>, u32, u32)],
+    rows: usize,
+    cols: usize,
+    width: u32,
+    height: u32,
+    max_side: u32,
+    quality: u8,
+    token: &CancelToken,
+) -> AppResult<Bytes> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    // The tiles are scaled straight to the size the picture is shown at, so
+    // the full-resolution picture is never assembled.
+    let (out_w, out_h) = fit(width, height, max_side);
+    let col_x: Vec<u32> = (0..=cols)
+        .map(|i| (i as u64 * out_w as u64 / cols as u64) as u32)
+        .collect();
+    let row_y: Vec<u32> = (0..=rows)
+        .map(|i| (i as u64 * out_h as u64 / rows as u64) as u32)
+        .collect();
+    let mut canvas = vec![0u8; out_w as usize * out_h as usize * 4];
+    for (i, (pixels, tw, th)) in tiles.iter().enumerate() {
+        let r = i / cols;
+        let c = i % cols;
+        if r >= rows {
+            break;
+        }
+        let cw = col_x[c + 1] - col_x[c];
+        let ch = row_y[r + 1] - row_y[r];
+        if cw == 0 || ch == 0 || *tw == 0 || *th == 0 {
+            continue;
+        }
+        let (scaled, sw, sh) = scale_to(pixels.clone(), *tw, *th, 4, cw, ch, token)?;
+        for row in 0..sh {
+            let dy = row_y[r] + row;
+            if dy >= out_h {
+                break;
+            }
+            let src = (row * sw) as usize * 4;
+            let dst = (dy as usize * out_w as usize + col_x[c] as usize) * 4;
+            let len = (sw as usize * 4).min(scaled.len().saturating_sub(src));
+            let dst_end = (dst + len).min(canvas.len());
+            if dst < dst_end {
+                canvas[dst..dst_end].copy_from_slice(&scaled[src..src + (dst_end - dst)]);
+            }
+        }
+    }
+    Ok(encode_webp(&canvas, out_w, out_h, 4, quality, 2))
+}
+
+/// Scale an interleaved 8-bit buffer to an exact size.
+fn scale_to(
+    src: Vec<u8>,
+    sw: u32,
+    sh: u32,
+    channels: u8,
+    tw: u32,
+    th: u32,
+    token: &CancelToken,
+) -> AppResult<(Vec<u8>, u32, u32)> {
+    if (sw, sh) == (tw, th) {
+        return Ok((src, sw, sh));
+    }
+    check(token)?;
+    use fast_image_resize::images::Image;
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+    let px = match channels {
+        4 => PixelType::U8x4,
+        _ => PixelType::U8x3,
+    };
+    let src_img = Image::from_vec_u8(sw, sh, src, px)
+        .map_err(|e| AppError::internal(format!("scale src: {e}")))?;
+    let mut dst = Image::new(tw, th, px);
+    let mut resizer = Resizer::new();
+    resizer
+        .resize(
+            &src_img,
+            &mut dst,
+            &ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3)),
+        )
+        .map_err(|e| AppError::internal(format!("scale: {e}")))?;
+    check(token)?;
+    Ok((dst.into_vec(), tw, th))
+}
+
+/// Rotation + scale filter for a decoded HEIF image.
+///
+/// `irot` counts counter-clockwise quarter turns, which maps onto ffmpeg's
+/// `transpose` filter as 0 → none, 1 → 90° CCW, 2 → 180°, 3 → 90° CW.
+fn heif_filter(rotation: u32, max_side: u32) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match rotation {
+        90 => parts.push("transpose=1".into()),
+        180 => parts.push("transpose=2".into()),
+        270 => parts.push("transpose=0".into()),
+        _ => {}
+    }
+    parts.push(scale_filter(max_side, "fast_bilinear"));
+    parts.join(",")
+}
+
+/// Decode an embedded JPEG/PNG item with the in-process decoders.
+fn embedded_to_webp(
+    data: &[u8],
+    rotation: u32,
+    max_side: u32,
+    quality: u8,
+    token: &CancelToken,
+) -> AppResult<Bytes> {
+    if data.starts_with(&[0xFF, 0xD8]) {
+        return match jpeg_from_bytes(data, max_side, quality, token)? {
+            Some(b) => Ok(b),
+            None => Err(AppError::Unsupported("embedded jpeg".into())),
+        };
+    }
+    let mut img = image::load_from_memory(data)
+        .map_err(|e| AppError::Unsupported(format!("embedded image: {e}")))?;
+    match rotation {
+        90 => img = img.rotate270(),
+        180 => img = img.rotate180(),
+        270 => img = img.rotate90(),
+        _ => {}
+    }
+    check(token)?;
+    let rgba = img.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    let (buf, w, h) = resize(rgba.into_raw(), w, h, 4, max_side, token)?;
+    Ok(encode_webp(&buf, w, h, 4, quality, 2))
+}
+
+/// Decode an embedded JPEG/PNG item into raw RGBA pixels.
+fn embedded_to_rgba(data: &[u8], token: &CancelToken) -> AppResult<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(data)
+        .map_err(|e| AppError::Unsupported(format!("embedded image: {e}")))?;
+    check(token)?;
+    let rgba = img.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    Ok((rgba.into_raw(), w, h))
+}
+
 fn heif_cli() -> Option<&'static str> {
     static CLI: OnceLock<Option<&'static str>> = OnceLock::new();
     *CLI.get_or_init(|| {
@@ -912,56 +1265,46 @@ fn heif_native(
     use std::ffi::{c_char, c_int, c_void, CStr};
 
     #[repr(C)]
-    struct HeifContext {
-        _p: [u8; 0],
-    }
-    #[repr(C)]
-    struct HeifImageHandle {
-        _p: [u8; 0],
-    }
-    #[repr(C)]
-    struct HeifImage {
-        _p: [u8; 0],
-    }
-    #[repr(C)]
     struct HeifError {
         code: c_int,
         subcode: c_int,
         message: *const c_char,
     }
+    // libheif hands out opaque pointers, so they are `void *` at the ABI level.
     #[link(name = "heif")]
     extern "C" {
+        fn heif_context_alloc() -> *mut c_void;
         fn heif_context_read_from_memory_without_copy(
-            ctx: *mut HeifContext,
+            ctx: *mut c_void,
             data: *const c_void,
             size: usize,
         ) -> HeifError;
         fn heif_context_get_primary_image_handle(
-            ctx: *mut HeifContext,
-            handle: *mut *mut HeifImageHandle,
+            ctx: *mut c_void,
+            handle: *mut *mut c_void,
         ) -> HeifError;
-        fn heif_image_handle_get_width(handle: *const HeifImageHandle) -> c_int;
-        fn heif_image_handle_get_height(handle: *const HeifImageHandle) -> c_int;
+        fn heif_image_handle_get_width(handle: *const c_void) -> c_int;
+        fn heif_image_handle_get_height(handle: *const c_void) -> c_int;
         fn heif_decode_image(
-            handle: *const HeifImageHandle,
-            img: *mut *mut HeifImage,
+            handle: *const c_void,
+            img: *mut *mut c_void,
             colorspace: c_int,
             chroma: c_int,
             options: *const c_void,
         ) -> HeifError;
         fn heif_image_get_plane_readonly(
-            img: *const HeifImage,
+            img: *const c_void,
             channel: c_int,
             stride: *mut c_int,
         ) -> *const u8;
-        fn heif_image_handle_release(handle: *mut HeifImageHandle);
-        fn heif_image_release(img: *mut HeifImage);
-        fn heif_context_free(ctx: *mut HeifContext);
+        fn heif_image_handle_release(handle: *mut c_void);
+        fn heif_image_release(img: *mut c_void);
+        fn heif_context_free(ctx: *mut c_void);
         fn heif_get_version() -> *const c_char;
     }
     const HEIF_COLORSPACE_RGB: c_int = 1;
-    const HEIF_CHROMA_INTERLEAVED_RGB: c_int = 10;
     const HEIF_CHROMA_INTERLEAVED_RGBA: c_int = 11;
+    const HEIF_CHANNEL_RGBA: c_int = 7;
 
     unsafe {
         let ctx = heif_context_alloc();
@@ -974,7 +1317,7 @@ fn heif_native(
             heif_context_free(ctx);
             return Ok(None);
         }
-        let mut handle: *mut HeifImageHandle = std::ptr::null_mut();
+        let mut handle: *mut c_void = std::ptr::null_mut();
         let err = heif_context_get_primary_image_handle(ctx, &mut handle);
         if err.code != 0 || handle.is_null() {
             heif_context_free(ctx);
@@ -984,7 +1327,7 @@ fn heif_native(
             heif_image_handle_get_width(handle) as u32,
             heif_image_handle_get_height(handle) as u32,
         );
-        let mut img: *mut HeifImage = std::ptr::null_mut();
+        let mut img: *mut c_void = std::ptr::null_mut();
         let err = heif_decode_image(
             handle,
             &mut img,
@@ -998,7 +1341,7 @@ fn heif_native(
             return Ok(None);
         }
         let mut stride: c_int = 0;
-        let plane = heif_image_get_plane_readonly(img, 10 /* R */, &mut stride);
+        let plane = heif_image_get_plane_readonly(img, HEIF_CHANNEL_RGBA, &mut stride);
         let stride = stride.max(0) as usize;
         let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
         if !plane.is_null() && stride >= w as usize * 4 {
@@ -1018,11 +1361,6 @@ fn heif_native(
         let _ = CStr::from_ptr(heif_get_version());
         Ok(Some(encode_webp(&buf, w2, h2, 4, quality, 2)))
     }
-}
-
-#[cfg(feature = "heif")]
-extern "C" {
-    fn heif_context_alloc() -> *mut std::ffi::c_void;
 }
 
 #[cfg(test)]
