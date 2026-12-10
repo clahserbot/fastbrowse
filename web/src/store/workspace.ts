@@ -238,6 +238,25 @@ export function invalidateAllListings(drop = false): void {
   }
 }
 
+/**
+ * Move entries into another folder and refresh both the folders the entries
+ * came from and the destination.
+ */
+async function moveEntries(
+  paths: string[],
+  dest: string,
+  get: () => WorkspaceState,
+): Promise<void> {
+  try {
+    await api.move(paths, dest);
+    get().toast(paths.length === 1 ? 'Moved' : `Moved ${paths.length} entries`);
+    for (const p of paths) invalidateListings(dirname(p), true);
+    invalidateListings(dest, true);
+  } catch (e) {
+    get().toast(e instanceof Error ? e.message : 'move failed', 'error');
+  }
+}
+
 function metaOf(listing: ListResponse): Pane['meta'] {
   return {
     name: listing.name,
@@ -387,6 +406,14 @@ export interface WorkspaceState {
   folderStats: Record<string, FolderStats>;
   audio: { path: string; name: string; ver: string } | null;
   ready: boolean;
+  /** Whether the server refuses mutations (read-only mode). */
+  readOnly: boolean;
+  /** The entry that is being renamed, if the rename dialog is open. */
+  renameTarget: Entry | null;
+  /** The entries that are being moved, if the move dialog is open. */
+  moveTarget: Entry[] | null;
+  /** The entries that were cut and wait to be pasted. */
+  cutPaths: string[] | null;
 
   init: () => void;
   persist: () => void;
@@ -446,6 +473,16 @@ export interface WorkspaceState {
   toggleFavorite: (path: string) => void;
   setOpenMediaInNewTab: (v: boolean) => void;
   setAudio: (a: { path: string; name: string; ver: string } | null) => void;
+
+  // mutations (rename / move)
+  startRename: (entry: Entry) => void;
+  cancelRename: () => void;
+  commitRename: (name: string) => Promise<void>;
+  startMove: (entries: Entry[]) => void;
+  cancelMove: () => void;
+  commitMove: (dest: string) => Promise<void>;
+  cutEntries: (paths: string[]) => void;
+  pasteInto: (dest: string) => Promise<void>;
 
   // server events
   onFsEvent: (path: string) => void;
@@ -516,6 +553,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   folderStats: {},
   audio: null,
   ready: false,
+  readOnly: true,
+  renameTarget: null,
+  moveTarget: null,
+  cutPaths: null,
 
   init: () => {
     if (get().ready) return;
@@ -573,7 +614,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     void api
       .stats()
       .then((st) => {
-        if (!st?.index) return;
+        if (!st) return;
+        set({ readOnly: !!st.read_only });
+        if (!st.index) return;
         set({
           indexProgress: {
             indexed: st.index.indexed_this_run,
@@ -1059,6 +1102,51 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   setAudio: (a) => set({ audio: a }),
+
+  // ------------------------------------------------------------- mutations
+  startRename: (entry) => set({ renameTarget: entry, contextMenu: null }),
+
+  cancelRename: () => set({ renameTarget: null }),
+
+  commitRename: async (name) => {
+    const target = get().renameTarget;
+    if (!target) return;
+    const trimmed = name.trim();
+    set({ renameTarget: null });
+    if (!trimmed || trimmed === target.name) return;
+    try {
+      await api.rename(target.path, trimmed);
+      get().toast(`Renamed to ${trimmed}`);
+      invalidateListings(dirname(target.path), true);
+    } catch (e) {
+      get().toast(e instanceof Error ? e.message : 'rename failed', 'error');
+    }
+  },
+
+  startMove: (entries) => set({ moveTarget: entries, contextMenu: null }),
+
+  cancelMove: () => set({ moveTarget: null }),
+
+  commitMove: async (dest) => {
+    const targets = get().moveTarget;
+    if (!targets || targets.length === 0) return;
+    const paths = targets.map((t) => t.path);
+    set({ moveTarget: null });
+    await moveEntries(paths, dest, get);
+  },
+
+  cutEntries: (paths) => {
+    if (paths.length === 0) return;
+    set({ cutPaths: paths });
+    get().toast(paths.length === 1 ? 'Cut — paste with Ctrl+V' : `Cut ${paths.length} entries`);
+  },
+
+  pasteInto: async (dest) => {
+    const paths = get().cutPaths;
+    if (!paths || paths.length === 0) return;
+    set({ cutPaths: null });
+    await moveEntries(paths, dest, get);
+  },
 
   // -------------------------------------------------------- server events
   onFsEvent: (path) => {

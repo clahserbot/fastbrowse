@@ -46,7 +46,8 @@ function normalize(t: Partial<Transform> | undefined): Transform {
   const n = Number(t?.rotate ?? 0);
   const tilt = Number(t?.tilt ?? 0);
   return {
-    rotate: Number.isFinite(n) ? ((Math.round(n / 90) % 4) + 4) % 4 : 0,
+    // `rotate` counts quarter turns (0-3), not degrees.
+    rotate: Number.isFinite(n) ? ((Math.round(n) % 4) + 4) % 4 : 0,
     flipH: !!t?.flipH,
     flipV: !!t?.flipV,
     tilt: Number.isFinite(tilt) ? Math.min(45, Math.max(-45, tilt)) : 0,

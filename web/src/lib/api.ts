@@ -131,6 +131,12 @@ export const api = {
   metaBatch: (paths: string[], signal?: AbortSignal) =>
     postJson<{ items: MetaItem[] }>('/api/meta-batch', { paths }, signal),
   stats: (signal?: AbortSignal) => getJson<ServerStats>(url.stats(), signal),
+  /** Rename one entry inside its own folder. */
+  rename: (path: string, name: string) =>
+    postJson<{ path: string; changed: boolean }>('/api/rename', { path, name }),
+  /** Move entries into another folder of the library. */
+  move: (paths: string[], dest: string) =>
+    postJson<{ moved: { from: string; to: string }[] }>('/api/move', { paths, dest }),
 };
 
 function filenameFromDisposition(header: string | null): string | null {

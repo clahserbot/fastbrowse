@@ -6,7 +6,9 @@ import {
   Eye,
   Info,
   Link2,
+  MoveRight,
   PanelRightOpen,
+  Pencil,
   Trash2,
 } from 'lucide-react';
 import type { Entry } from '../types';
@@ -23,6 +25,9 @@ export const ContextMenu: React.FC = () => {
   const toast = useWorkspace((s) => s.toast);
   const tabs = useWorkspace((s) => s.tabs);
   const activeId = useWorkspace((s) => s.activeId);
+  const readOnly = useWorkspace((s) => s.readOnly);
+  const startRename = useWorkspace((s) => s.startRename);
+  const startMove = useWorkspace((s) => s.startMove);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -102,6 +107,13 @@ export const ContextMenu: React.FC = () => {
             a.remove();
           })}
       {item('Show File / EXIF Info', <Info size={13} />, () => setInfoPanel({ entry }))}
+      {readOnly ? null : (
+        <>
+          <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-800" />
+          {item('Rename…', <Pencil size={13} />, () => startRename(entry), 'F2')}
+          {item('Move to…', <MoveRight size={13} />, () => startMove([entry]))}
+        </>
+      )}
       <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-800" />
       <button
         type="button"

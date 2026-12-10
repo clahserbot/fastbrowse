@@ -3,6 +3,7 @@
 pub mod download;
 pub mod fs;
 pub mod media;
+pub mod mutate;
 pub mod stream;
 
 use std::collections::HashMap;
@@ -10,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -124,13 +125,20 @@ pub fn json_response<T: serde::Serialize>(value: &T) -> Response {
     res
 }
 
-async fn read_only_guard(req: Request, next: Next) -> Response {
+async fn read_only_guard(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let allowed = match method {
         Method::GET | Method::HEAD | Method::OPTIONS => true,
         // The only write-shaped endpoint is a streaming *download*.
-        Method::POST => path == "/api/download-archive",
+        Method::POST => {
+            path == "/api/download-archive"
+                || (!state.cli.read_only && (path == "/api/rename" || path == "/api/move"))
+        }
         _ => false,
     };
     if !allowed {
@@ -176,7 +184,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/raw", get(stream::raw))
         .route("/api/stream", get(stream::stream))
         .route("/api/download-archive", post(download::download_archive))
+        .route("/api/rename", post(mutate::rename))
+        .route("/api/move", post(mutate::move_entries))
         .fallback(assets::handler)
-        .layer(middleware::from_fn(read_only_guard))
+        .layer(middleware::from_fn_with_state(state.clone(), read_only_guard))
         .with_state(state)
 }

@@ -4,7 +4,12 @@
 Used to validate the HEIF container parser in src/media/heif.rs without
 depending on a HEIC encoder being installed on the machine.
 
-    python3 make_heic.py <in.png> <out.heic>
+    python3 make_heic.py <in.png> <out.heic> [--rotate N] [--mirror] [--compact]
+
+`--rotate` adds the `irot` property (N quarter turns counter-clockwise),
+`--mirror` adds `imir` (mirrored about the vertical axis). `--compact` writes
+those two properties without their version/flags header, the way several
+encoders (WhatsApp, for one) write them.
 """
 import struct
 import subprocess
@@ -60,7 +65,26 @@ def build_hvcC(vps: bytes, sps: bytes, pps: bytes, length_size: int = 4) -> byte
 
 
 def main() -> int:
-    src, dst = sys.argv[1], sys.argv[2]
+    args = sys.argv[1:]
+    rotate = 0
+    mirror = 0
+    compact = False
+    positional = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--rotate":
+            rotate = int(args[i + 1]) & 3
+            i += 2
+        elif args[i] == "--mirror":
+            mirror = 1
+            i += 1
+        elif args[i] == "--compact":
+            compact = True
+            i += 1
+        else:
+            positional.append(args[i])
+            i += 1
+    src, dst = positional[0], positional[1]
     raw = subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", src,
@@ -114,13 +138,28 @@ def main() -> int:
     ispe = full_box(b"ispe", 0, 0, struct.pack(">II", width, height))
     # Every property in the `ipco` box is a box of its own, and the box
     # itself is a FullBox.
-    ipco = full_box(b"ipco", 0, 0, box(b"hvcC", hvcc) + box(b"ispe", ispe[8:]))
+    props = box(b"hvcC", hvcc) + box(b"ispe", ispe[8:])
+    assoc = [0x81, 0x02]
+    next_index = 3
+    if rotate:
+        # `irot` is a FullBox by the spec, but the compact form (angle only)
+        # is what several encoders write.
+        props += (box(b"irot", bytes([rotate])) if compact
+                  else full_box(b"irot", 0, 0, bytes([rotate])))
+        assoc.append(next_index)
+        next_index += 1
+    if mirror:
+        props += (box(b"imir", bytes([1])) if compact
+                  else full_box(b"imir", 0, 0, bytes([1])))
+        assoc.append(next_index)
+        next_index += 1
+    ipco = full_box(b"ipco", 0, 0, props)
     ipma = full_box(
         b"ipma", 0, 0,
         struct.pack(">I", 1)               # entry_count
         + struct.pack(">H", 1)             # item_ID
-        + bytes([2])                       # association_count
-        + bytes([0x81, 0x02]),             # essential|1 (hvcC), 2 (ispe)
+        + bytes([len(assoc)])              # association_count
+        + bytes(assoc),                    # essential|1 (hvcC), 2 (ispe), ...
     )
     iprp = box(b"iprp", ipco + ipma)
 

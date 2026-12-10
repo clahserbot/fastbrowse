@@ -91,6 +91,29 @@ impl Security {
         Ok(canon)
     }
 
+    /// Resolve a client path into its parent directory and the name inside it.
+    ///
+    /// The final component is not canonicalised, so a symlink is renamed or
+    /// moved as the link itself and not as its target.
+    pub fn resolve_parent(&self, rel: &str) -> AppResult<(PathBuf, String)> {
+        let trimmed = rel.trim_end_matches('/');
+        let (parent_rel, name) = match trimmed.rsplit_once('/') {
+            Some((p, n)) => (p, n),
+            None => ("", trimmed),
+        };
+        if name.is_empty() {
+            return Err(AppError::bad("the path has no name"));
+        }
+        if name == "." || name == ".." {
+            return Err(AppError::Forbidden);
+        }
+        if name.contains('/') || name.contains('\\') || name.contains('\0') {
+            return Err(AppError::bad("the name must not contain a path separator"));
+        }
+        let parent = self.resolve(parent_rel)?;
+        Ok((parent, name.to_string()))
+    }
+
     /// Convert a canonical absolute path into the client-facing relative form.
     pub fn to_rel(&self, abs: &Path) -> String {
         crate::util::rel_to_string(&self.root, abs)

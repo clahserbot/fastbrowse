@@ -350,7 +350,7 @@ export const VideoViewer: React.FC<Props> = ({ entry, tabId, items, onNavigate, 
                 e.stopPropagation();
                 go(-1);
               }}
-              className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
+              className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
               title="Previous file (←)"
               aria-label="Previous file"
             >
@@ -362,7 +362,7 @@ export const VideoViewer: React.FC<Props> = ({ entry, tabId, items, onNavigate, 
                 e.stopPropagation();
                 go(1);
               }}
-              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
+              className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
               title="Next file (→)"
               aria-label="Next file"
             >

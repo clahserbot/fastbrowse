@@ -103,6 +103,10 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
   const setInfoPanel = useWorkspace((s) => s.setInfoPanel);
   const ensureFolderStats = useWorkspace((s) => s.ensureFolderStats);
   const toast = useWorkspace((s) => s.toast);
+  const readOnly = useWorkspace((s) => s.readOnly);
+  const startRename = useWorkspace((s) => s.startRename);
+  const cutEntries = useWorkspace((s) => s.cutEntries);
+  const pasteInto = useWorkspace((s) => s.pasteInto);
 
   const parentRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
@@ -386,6 +390,20 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
     if (!pane || entries.length === 0) return;
     const cur = focusIndex < 0 ? 0 : focusIndex;
     const step = view === 'grid' ? cols : 1;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey && (e.key === 'x' || e.key === 'X')) {
+      e.preventDefault();
+      if (readOnly) return;
+      const sel = pane.selection.length ? pane.selection : focusIndex >= 0 ? [entries[focusIndex].path] : [];
+      cutEntries(sel);
+      return;
+    }
+    if (mod && !e.altKey && (e.key === 'v' || e.key === 'V')) {
+      e.preventDefault();
+      if (readOnly) return;
+      void pasteInto(pane.path);
+      return;
+    }
     switch (e.key) {
       case 'ArrowRight':
         e.preventDefault();
@@ -425,6 +443,10 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
         break;
       case 'Escape':
         if (pane.selection.length) setSelection(tabId, paneIdx, [], null);
+        break;
+      case 'F2':
+        e.preventDefault();
+        if (!readOnly && focusIndex >= 0) startRename(entries[focusIndex]);
         break;
       default:
         break;

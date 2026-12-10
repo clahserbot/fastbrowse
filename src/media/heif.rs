@@ -53,6 +53,8 @@ pub struct Picture {
     /// Counter-clockwise rotation in degrees (0, 90, 180 or 270), taken from
     /// the `irot` property.
     pub rotation: u32,
+    /// The mirroring taken from the `imir` property.
+    pub mirror: Mirror,
     /// `(rows, columns)` when the picture is a grid of tiles.
     pub grid: Option<(u32, u32)>,
     /// The layers, in row-major order.
@@ -181,11 +183,24 @@ struct Location {
     extents: Vec<(u64, u64)>,
 }
 
+/// The mirroring transform of a HEIF picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mirror {
+    /// The picture is not mirrored.
+    #[default]
+    None,
+    /// Left and right are exchanged (the picture is flipped horizontally).
+    Horizontal,
+    /// Top and bottom are exchanged (the picture is flipped vertically).
+    Vertical,
+}
+
 /// The parts of an item property we care about.
 #[derive(Debug)]
 enum Property {
     Size(u32, u32),
     Rotation(u32),
+    Mirror(Mirror),
     Hevc(HvcC),
     Av1(Vec<u8>),
     /// The `grid` property: rows and columns of the tile grid.
@@ -200,6 +215,7 @@ enum Property {
 enum PropKind {
     Size,
     Rotation,
+    Mirror,
     Hevc,
     Av1,
     Grid,
@@ -211,6 +227,7 @@ impl Property {
         match self {
             Property::Size(..) => Some(PropKind::Size),
             Property::Rotation(..) => Some(PropKind::Rotation),
+            Property::Mirror(..) => Some(PropKind::Mirror),
             Property::Hevc(..) => Some(PropKind::Hevc),
             Property::Av1(..) => Some(PropKind::Av1),
             Property::Grid(..) => Some(PropKind::Grid),
@@ -387,6 +404,10 @@ pub fn parse(data: &[u8]) -> Option<Picture> {
         Some(Property::Rotation(r)) => *r,
         _ => 0,
     };
+    let mirror = match meta.property(item_id, PropKind::Mirror) {
+        Some(Property::Mirror(m)) => *m,
+        _ => Mirror::None,
+    };
 
     // A composed picture: assemble it from its tiles.
     if &item_type == b"grid" {
@@ -411,6 +432,7 @@ pub fn parse(data: &[u8]) -> Option<Picture> {
                 width,
                 height,
                 rotation,
+                mirror,
                 grid: None,
                 layers: vec![layer],
             });
@@ -438,6 +460,7 @@ pub fn parse(data: &[u8]) -> Option<Picture> {
             width,
             height,
             rotation,
+            mirror,
             grid: Some((rows, cols)),
             layers,
         });
@@ -449,6 +472,7 @@ pub fn parse(data: &[u8]) -> Option<Picture> {
         width,
         height,
         rotation,
+        mirror,
         grid: None,
         layers: vec![layer],
     })
@@ -940,9 +964,25 @@ fn parse_property(data: &[u8], b: &BoxRef) -> Property {
             }
         }
         b"irot" => {
-            let mut c = Cursor::new(data, b.start + 4);
-            match c.u8() {
-                Some(angle) => Property::Rotation(((angle & 0x03) * 90) as u32),
+            // The `irot` property is a plain box: one byte with the angle in
+            // counter-clockwise quarter turns.
+            match transformative_byte(data, b) {
+                Some(angle) => Property::Rotation(((angle & 0x03) as u32) * 90),
+                None => Property::Other,
+            }
+        }
+        b"imir" => {
+            // The `imir` property is a plain box as well: one byte with the
+            // axis of the mirror. An axis of 1 exchanges left and right, an
+            // axis of 0 exchanges top and bottom.
+            match transformative_byte(data, b) {
+                Some(axis) => {
+                    if axis & 1 == 1 {
+                        Property::Mirror(Mirror::Horizontal)
+                    } else {
+                        Property::Mirror(Mirror::Vertical)
+                    }
+                }
                 None => Property::Other,
             }
         }
@@ -979,6 +1019,19 @@ fn parse_property(data: &[u8], b: &BoxRef) -> Property {
             Property::Dimg(ids)
         }
         _ => Property::Other,
+    }
+}
+
+/// The value of a transformative property (`irot`, `imir`).
+///
+/// These properties are plain boxes with a one byte payload; a few encoders
+/// write them as full boxes, so the version and flags are skipped then.
+fn transformative_byte(data: &[u8], b: &BoxRef) -> Option<u8> {
+    let payload = data.get(b.start..b.end)?;
+    match payload.len() {
+        1 => Some(payload[0]),
+        5 => Some(payload[4]),
+        _ => None,
     }
 }
 

@@ -253,6 +253,11 @@ export const PhotoViewer: React.FC<Props> = ({ entry, items, tabId, onNavigate, 
   }, []);
 
   const onPointerDown = (e: React.PointerEvent) => {
+    // A gesture that starts on a control (the prev/next arrows) belongs to
+    // that control. Capturing the pointer here would retarget the follow-up
+    // click to the container and the button would never fire.
+    const target = e.target as Element | null;
+    if (target?.closest?.('button, a, input, select, textarea, label')) return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     if (pointers.current.size === 2) {
@@ -558,7 +563,7 @@ export const PhotoViewer: React.FC<Props> = ({ entry, items, tabId, onNavigate, 
                   e.stopPropagation();
                   go(-1);
                 }}
-                className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
+                className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
                 title="Previous (←)"
                 aria-label="Previous file"
               >
@@ -570,7 +575,7 @@ export const PhotoViewer: React.FC<Props> = ({ entry, items, tabId, onNavigate, 
                   e.stopPropagation();
                   go(1);
                 }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
+                className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/45 p-2.5 text-zinc-100 shadow-lg transition-colors hover:bg-black/80"
                 title="Next (→)"
                 aria-label="Next file"
               >

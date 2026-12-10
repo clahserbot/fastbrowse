@@ -6,6 +6,8 @@ import { Breadcrumbs } from './components/Breadcrumbs';
 import { Explorer } from './components/Explorer';
 import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu } from './components/ContextMenu';
+import { RenameDialog } from './components/RenameDialog';
+import { MoveDialog } from './components/MoveDialog';
 import { QuickLook } from './components/QuickLook';
 import { HUD } from './components/HUD';
 import { Toasts } from './components/Toasts';
@@ -90,7 +92,9 @@ export const App: React.FC = () => {
         return;
       }
       if (e.key === 'Escape') {
-        if (s.quickLook) s.setQuickLook(null);
+        if (s.renameTarget) s.cancelRename();
+        else if (s.moveTarget) s.cancelMove();
+        else if (s.quickLook) s.setQuickLook(null);
         else if (s.paletteOpen) s.setPalette(false);
         else if (s.contextMenu) s.setContextMenu(null);
         else if (s.infoPanel) s.setInfoPanel(null);
@@ -171,6 +175,8 @@ export const App: React.FC = () => {
       <QuickLook />
       <CommandPalette />
       <ContextMenu />
+      <RenameDialog />
+      <MoveDialog />
       <HUD />
       <Toasts />
     </div>

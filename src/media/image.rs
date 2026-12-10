@@ -877,6 +877,7 @@ async fn heif_via_ffmpeg(
         return heif_grid_to_webp(pic, max_side, quality, token).await;
     }
     let rotation = pic.rotation;
+    let mirror = pic.mirror;
     let layer = pic
         .layers
         .into_iter()
@@ -887,7 +888,7 @@ async fn heif_via_ffmpeg(
             let tok = token.clone();
             let payload = layer.data;
             tokio::task::spawn_blocking(move || {
-                embedded_to_webp(&payload, rotation, max_side, quality, &tok)
+                embedded_to_webp(&payload, rotation, mirror, max_side, quality, &tok)
             })
             .await
             .map_err(AppError::from)?
@@ -907,7 +908,7 @@ async fn heif_via_ffmpeg(
                 "-i".into(),
                 "pipe:0".into(),
                 "-vf".into(),
-                heif_filter(rotation, max_side).into(),
+                heif_filter(rotation, mirror, max_side).into(),
             ];
             args.extend(webp_output_args(quality));
             let out = ffmpeg_output_stdin(args, layer.data, token).await?;
@@ -937,6 +938,8 @@ async fn heif_grid_to_webp(
     let (rows, cols) = pic.grid.unwrap_or((1, 1));
     let width = pic.width;
     let height = pic.height;
+    let rotation = pic.rotation;
+    let mirror = pic.mirror;
     let count = pic.layers.len();
     let mut stream = futures::stream::iter(pic.layers)
         .map(move |layer| layer_to_rgba(layer, tok.clone()))
@@ -953,6 +956,8 @@ async fn heif_grid_to_webp(
             cols as usize,
             width,
             height,
+            rotation,
+            mirror,
             max_side,
             quality,
             &tok,
@@ -1057,6 +1062,8 @@ fn stitch_to_webp(
     cols: usize,
     width: u32,
     height: u32,
+    rotation: u32,
+    mirror: heif::Mirror,
     max_side: u32,
     quality: u8,
     token: &CancelToken,
@@ -1066,12 +1073,12 @@ fn stitch_to_webp(
     // The tiles are scaled straight to the size the picture is shown at, so
     // the full-resolution picture is never assembled.
     let (out_w, out_h) = fit(width, height, max_side);
-    let col_x: Vec<u32> = (0..=cols)
-        .map(|i| (i as u64 * out_w as u64 / cols as u64) as u32)
-        .collect();
-    let row_y: Vec<u32> = (0..=rows)
-        .map(|i| (i as u64 * out_h as u64 / rows as u64) as u32)
-        .collect();
+    // The tiles of a grid overlap each other, so they are pasted at their own
+    // size and the next one starts where the previous one ends. Scaling every
+    // tile into its own cell would drop the overlapping part.
+    let (first_w, first_h) = tiles.first().map(|t| (t.1, t.2)).unwrap_or((0, 0));
+    let step_x = tile_step(out_w, scale_len(first_w, width, out_w), cols);
+    let step_y = tile_step(out_h, scale_len(first_h, height, out_h), rows);
     let mut canvas = vec![0u8; out_w as usize * out_h as usize * 4];
     for (i, (pixels, tw, th)) in tiles.iter().enumerate() {
         let r = i / cols;
@@ -1079,27 +1086,94 @@ fn stitch_to_webp(
         if r >= rows {
             break;
         }
-        let cw = col_x[c + 1] - col_x[c];
-        let ch = row_y[r + 1] - row_y[r];
+        let cw = scale_len(*tw, width, out_w);
+        let ch = scale_len(*th, height, out_h);
         if cw == 0 || ch == 0 || *tw == 0 || *th == 0 {
             continue;
         }
         let (scaled, sw, sh) = scale_to(pixels.clone(), *tw, *th, 4, cw, ch, token)?;
+        let x_off = c as u32 * step_x;
+        let y_off = r as u32 * step_y;
+        if x_off >= out_w {
+            continue;
+        }
+        let copy_w = sw.min(out_w - x_off);
         for row in 0..sh {
-            let dy = row_y[r] + row;
+            let dy = y_off + row;
             if dy >= out_h {
                 break;
             }
             let src = (row * sw) as usize * 4;
-            let dst = (dy as usize * out_w as usize + col_x[c] as usize) * 4;
-            let len = (sw as usize * 4).min(scaled.len().saturating_sub(src));
+            let dst = (dy as usize * out_w as usize + x_off as usize) * 4;
+            let len = (copy_w as usize * 4).min(scaled.len().saturating_sub(src));
             let dst_end = (dst + len).min(canvas.len());
             if dst < dst_end {
                 canvas[dst..dst_end].copy_from_slice(&scaled[src..src + (dst_end - dst)]);
             }
         }
     }
-    Ok(encode_webp(&canvas, out_w, out_h, 4, quality, 2))
+    let (buf, buf_w, buf_h) = transform_rgba(&canvas, out_w, out_h, rotation, mirror);
+    Ok(encode_webp(&buf, buf_w, buf_h, 4, quality, 2))
+}
+
+/// Apply the `irot`/`imir` transform of a HEIF picture to raw RGBA pixels.
+///
+/// The rotation counts counter-clockwise quarter turns, as the `irot`
+/// property does, and the mirror is applied after it - the order libheif
+/// uses as well.
+fn transform_rgba(
+    src: &[u8],
+    w: u32,
+    h: u32,
+    rotation: u32,
+    mirror: heif::Mirror,
+) -> (Vec<u8>, u32, u32) {
+    if rotation == 0 && mirror == heif::Mirror::None {
+        return (src.to_vec(), w, h);
+    }
+    let (dw, dh) = if rotation == 90 || rotation == 270 {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    let mut dst = vec![0u8; src.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (mut dx, mut dy) = match rotation {
+                90 => (y, w - 1 - x),
+                180 => (w - 1 - x, h - 1 - y),
+                270 => (h - 1 - y, x),
+                _ => (x, y),
+            };
+            match mirror {
+                heif::Mirror::Horizontal => dx = dw - 1 - dx,
+                heif::Mirror::Vertical => dy = dh - 1 - dy,
+                heif::Mirror::None => {}
+            }
+            let s = (y as usize * w as usize + x as usize) * 4;
+            let d = (dy as usize * dw as usize + dx as usize) * 4;
+            dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+        }
+    }
+    (dst, dw, dh)
+}
+
+/// The length of a tile in the scaled picture.
+fn scale_len(len: u32, full: u32, scaled: u32) -> u32 {
+    if full == 0 {
+        return len;
+    }
+    ((len as u64 * scaled as u64) / full as u64) as u32
+}
+
+/// The distance between two tiles of a grid.
+///
+/// The tiles overlap, so the last one has to end at the edge of the picture.
+fn tile_step(total: u32, tile: u32, count: usize) -> u32 {
+    if count <= 1 || tile == 0 || tile >= total {
+        return 0;
+    }
+    (total - tile) / (count as u32 - 1)
 }
 
 /// Scale an interleaved 8-bit buffer to an exact size.
@@ -1141,13 +1215,22 @@ fn scale_to(
 ///
 /// `irot` counts counter-clockwise quarter turns, which maps onto ffmpeg's
 /// `transpose` filter as 0 → none, 1 → 90° CCW, 2 → 180°, 3 → 90° CW.
-fn heif_filter(rotation: u32, max_side: u32) -> String {
+fn heif_filter(rotation: u32, mirror: heif::Mirror, max_side: u32) -> String {
     let mut parts: Vec<String> = Vec::new();
+    // A quarter turn counter-clockwise is `transpose=3` with a horizontal
+    // flip, a half turn is both flips and three quarter turns counter-
+    // clockwise - a quarter turn clockwise - is `transpose=1`.
     match rotation {
-        90 => parts.push("transpose=1".into()),
-        180 => parts.push("transpose=2".into()),
-        270 => parts.push("transpose=0".into()),
+        90 => parts.push("transpose=3,hflip".into()),
+        180 => parts.push("hflip,vflip".into()),
+        270 => parts.push("transpose=1".into()),
         _ => {}
+    }
+    // The mirror is applied after the rotation.
+    match mirror {
+        heif::Mirror::Horizontal => parts.push("hflip".into()),
+        heif::Mirror::Vertical => parts.push("vflip".into()),
+        heif::Mirror::None => {}
     }
     parts.push(scale_filter(max_side, "fast_bilinear"));
     parts.join(",")
@@ -1157,6 +1240,7 @@ fn heif_filter(rotation: u32, max_side: u32) -> String {
 fn embedded_to_webp(
     data: &[u8],
     rotation: u32,
+    mirror: heif::Mirror,
     max_side: u32,
     quality: u8,
     token: &CancelToken,
@@ -1174,6 +1258,11 @@ fn embedded_to_webp(
         180 => img = img.rotate180(),
         270 => img = img.rotate90(),
         _ => {}
+    }
+    match mirror {
+        heif::Mirror::Horizontal => img = img.fliph(),
+        heif::Mirror::Vertical => img = img.flipv(),
+        heif::Mirror::None => {}
     }
     check(token)?;
     let rgba = img.into_rgba8();

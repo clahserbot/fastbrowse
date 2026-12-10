@@ -338,12 +338,19 @@ end-to-end response from ~50 ms to ~35 ms; media, SSE and archive streams are ne
 | `GET /api/raw?path=&v=&download=1` | Zero-copy stream with full Range support |
 | `GET /api/stream?path=&t=0&mode=auto\|remux\|transcode&q=1080p\|720p\|480p\|2160p` | Fragmented MP4 live stream |
 | `POST /api/download-archive` | `{ "paths": [...], "format": "zip"\|"tar" }` streaming, no temp files |
+| `POST /api/rename` | `{ "path": "...", "name": "..." }` renames a file or a folder inside the root |
+| `POST /api/move` | `{ "paths": [...], "dest": "..." }` moves files and folders into a folder of the root |
 | `GET /api/stats` | Live telemetry (L1/L2 hit rates, lanes, queue depth, index, hwaccel) |
 | `GET /api/events` | Server-sent events: `fs`, `index`, `stats` |
 
 Every path is canonicalised and must satisfy `canonical_path.starts_with(canonical_root)`, so
 `../` and symlink escapes are rejected on all endpoints. With `--read-only` (default) no mutating
 route exists at all.
+
+`/api/rename` and `/api/move` are the only mutating routes and they are refused while
+`--read-only` is on (the UI hides the rename and move actions then). Both are confined to the
+served root: the new name may not contain a path separator, an existing entry is never
+overwritten, and a folder cannot be moved into itself or into one of its own subfolders.
 
 ---
 
