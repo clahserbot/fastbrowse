@@ -137,6 +137,9 @@ export const api = {
   /** Move entries into another folder of the library. */
   move: (paths: string[], dest: string) =>
     postJson<{ moved: { from: string; to: string }[] }>('/api/move', { paths, dest }),
+  /** Copy entries into another folder of the library (the sources stay). */
+  copy: (paths: string[], dest: string) =>
+    postJson<{ copied: { from: string; to: string }[] }>('/api/copy', { paths, dest }),
 };
 
 function filenameFromDisposition(header: string | null): string | null {

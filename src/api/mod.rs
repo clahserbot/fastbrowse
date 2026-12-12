@@ -137,7 +137,8 @@ async fn read_only_guard(
         // The only write-shaped endpoint is a streaming *download*.
         Method::POST => {
             path == "/api/download-archive"
-                || (!state.cli.read_only && (path == "/api/rename" || path == "/api/move"))
+                || (!state.cli.read_only
+                    && (path == "/api/rename" || path == "/api/move" || path == "/api/copy"))
         }
         _ => false,
     };
@@ -186,6 +187,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/download-archive", post(download::download_archive))
         .route("/api/rename", post(mutate::rename))
         .route("/api/move", post(mutate::move_entries))
+        .route("/api/copy", post(mutate::copy_entries))
         .fallback(assets::handler)
         .layer(middleware::from_fn_with_state(state.clone(), read_only_guard))
         .with_state(state)

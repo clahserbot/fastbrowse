@@ -17,6 +17,7 @@ import {
 import type { ServerStats, TreeNode } from '../types';
 import { api } from '../lib/api';
 import { basename, formatBytes, naturalCmp } from '../lib/format';
+import { hasDragPaths, readDragPaths } from '../lib/dnd';
 import { useWorkspace, type MediaFilter } from '../store/workspace';
 
 const FILTERS: { id: MediaFilter; label: string; icon: React.ReactNode }[] = [
@@ -45,6 +46,8 @@ export const Sidebar: React.FC = () => {
   const folderStats = useWorkspace((s) => s.folderStats);
   const toggleSidebar = useWorkspace((s) => s.toggleSidebar);
   const setIndexProgress = useWorkspace((s) => s.setIndexProgress);
+  const movePaths = useWorkspace((s) => s.movePaths);
+  const readOnly = useWorkspace((s) => s.readOnly);
   const [indexInfo, setIndexInfo] = useState<ServerStats['index'] | null>(null);
 
   // The index count is authoritative on the server. Polling (rather than
@@ -89,6 +92,7 @@ export const Sidebar: React.FC = () => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ '': true });
   const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [focusIdx, setFocusIdx] = useState(0);
+  const [dropPath, setDropPath] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async (path: string) => {
@@ -305,12 +309,28 @@ export const Sidebar: React.FC = () => {
                       openNode(node.path, true);
                     }
                   }}
+                  onDragOver={(e) => {
+                    if (readOnly || !hasDragPaths(e)) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    setDropPath(node.path);
+                  }}
+                  onDragLeave={() => setDropPath((cur) => (cur === node.path ? null : cur))}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDropPath(null);
+                    const paths = readDragPaths(e);
+                    if (paths.length === 0) return;
+                    void movePaths(paths, node.path);
+                  }}
                   style={{ paddingLeft: `${depth * 12 + 4}px` }}
                   className={`flex cursor-pointer items-center gap-1 rounded-md py-1 pr-1 text-xs ${
                     isCurrent
                       ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
                       : 'hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
-                  } ${focusIdx === i ? 'ring-1 ring-sky-500/40' : ''}`}
+                  } ${focusIdx === i ? 'ring-1 ring-sky-500/40' : ''} ${
+                    dropPath === node.path ? 'bg-sky-500/20 ring-1 ring-sky-500' : ''
+                  }`}
                   title={node.path}
                 >
                   <button

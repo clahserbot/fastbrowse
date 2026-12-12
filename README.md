@@ -340,6 +340,7 @@ end-to-end response from ~50 ms to ~35 ms; media, SSE and archive streams are ne
 | `POST /api/download-archive` | `{ "paths": [...], "format": "zip"\|"tar" }` streaming, no temp files |
 | `POST /api/rename` | `{ "path": "...", "name": "..." }` renames a file or a folder inside the root |
 | `POST /api/move` | `{ "paths": [...], "dest": "..." }` moves files and folders into a folder of the root |
+| `POST /api/copy` | `{ "paths": [...], "dest": "..." }` copies files and folders into a folder of the root |
 | `GET /api/stats` | Live telemetry (L1/L2 hit rates, lanes, queue depth, index, hwaccel) |
 | `GET /api/events` | Server-sent events: `fs`, `index`, `stats` |
 
@@ -347,10 +348,12 @@ Every path is canonicalised and must satisfy `canonical_path.starts_with(canonic
 `../` and symlink escapes are rejected on all endpoints. With `--read-only` (default) no mutating
 route exists at all.
 
-`/api/rename` and `/api/move` are the only mutating routes and they are refused while
-`--read-only` is on (the UI hides the rename and move actions then). Both are confined to the
-served root: the new name may not contain a path separator, an existing entry is never
-overwritten, and a folder cannot be moved into itself or into one of its own subfolders.
+`/api/rename`, `/api/move` and `/api/copy` are the only mutating routes and they are refused while
+`--read-only` is on (the UI hides the rename, copy and move actions then). All three are confined to
+the served root: the new name may not contain a path separator, an existing entry is never
+overwritten, and a folder cannot be moved or copied into itself or into one of its own subfolders.
+A copy that would collide with an existing name gets a free one instead
+(`photo.jpg` -> `photo (copy).jpg` -> `photo (copy 2).jpg`).
 
 ---
 
@@ -365,8 +368,10 @@ overwritten, and a folder cannot be moved into itself or into one of its own sub
   (`Ctrl/Cmd+K`).
 * **Explorer** — square grid, justified gallery and detailed list; continuous thumbnail slider
   (100–420 px, `Ctrl/Cmd`+wheel); `@tanstack/react-virtual` rows with a priority thumbnail queue and
-  `AbortController` cancellation; rubber-band and `Shift`/`Ctrl` multi-select; floating batch actions
-  (streaming ZIP/TAR download, open in tabs, copy paths); right-click context menu.
+  `AbortController` cancellation; rubber-band and `Shift`/`Ctrl` multi-select (`Ctrl+A` selects all);
+  floating batch actions (copy to…, move to…, cut, paste, streaming ZIP/TAR download, open in tabs,
+  copy paths); drag & drop of a selection onto a folder tile or onto a folder of the tree moves it
+  there; right-click context menu.
 * **Viewers** — progressive photo viewer (cached thumb → 2048 px WebP → original), zoom/pan/rotate,
   EXIF + histogram, filmstrip and neighbour prefetch, Live Photo playback; universal video player
   with tier badge, quality/mode selector, seeking in remux/transcode mode, speed, PiP, volume memory;

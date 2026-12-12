@@ -1,10 +1,10 @@
-//! Renaming and moving files and folders.
+//! Renaming, moving and copying files and folders.
 //!
-//! Both operations are confined to the served root: the source path is
+//! All three operations are confined to the served root: the source path is
 //! resolved through the security layer, the destination is a directory inside
 //! the root and an existing entry is never overwritten.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -31,6 +31,14 @@ pub struct RenameRequest {
 #[derive(Debug, Deserialize)]
 pub struct MoveRequest {
     /// The paths of the entries to move, relative to the root.
+    pub paths: Vec<String>,
+    /// The destination directory, relative to the root.
+    pub dest: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CopyRequest {
+    /// The paths of the entries to copy, relative to the root.
     pub paths: Vec<String>,
     /// The destination directory, relative to the root.
     pub dest: String,
@@ -136,6 +144,108 @@ pub async fn move_entries(
     Ok(json_response(&json!({ "moved": moved })))
 }
 
+/// Copy entries into another directory of the served root.
+///
+/// The sources stay where they are; a name that is already taken in the
+/// destination gets a free one (`photo.jpg` -> `photo (copy).jpg`) so nothing
+/// is ever overwritten.
+pub async fn copy_entries(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CopyRequest>,
+) -> AppResult<Response> {
+    if state.cli.read_only {
+        return Err(AppError::bad("fastbrowse is read-only: mutations are disabled"));
+    }
+    if req.paths.is_empty() {
+        return Err(AppError::bad("no entries to copy"));
+    }
+    if req.paths.len() > MAX_MOVE_PATHS {
+        return Err(AppError::bad("too many entries to copy"));
+    }
+    let dest = state.security.resolve(&req.dest)?;
+    if !dest.is_dir() {
+        return Err(AppError::bad("the destination is not a directory"));
+    }
+    if state.security.is_ignored(&dest) {
+        return Err(AppError::Forbidden);
+    }
+    // Resolve every source first, so a bad path fails before anything is
+    // written and a copy never lands in the wrong place.
+    let mut jobs: Vec<(String, PathBuf, PathBuf)> = Vec::with_capacity(req.paths.len());
+    for rel in &req.paths {
+        let (parent, name) = state.security.resolve_parent(rel)?;
+        if state.security.is_ignored(&parent) {
+            return Err(AppError::Forbidden);
+        }
+        let from = parent.join(&name);
+        if !exists(&from) {
+            return Err(AppError::NotFound(rel.clone()));
+        }
+        // A folder cannot be copied into itself or into one of its subfolders.
+        if from.is_dir() && dest.starts_with(&from) {
+            return Err(AppError::bad("a folder cannot be copied into itself"));
+        }
+        let to = dest.join(unique_name(&dest, &name));
+        jobs.push((rel.clone(), from, to));
+    }
+    // Copying a tree is blocking I/O: keep it off the async runtime.
+    let copied = tokio::task::spawn_blocking(move || {
+        let mut out: Vec<(String, PathBuf)> = Vec::with_capacity(jobs.len());
+        for (rel, from, to) in jobs {
+            if let Err(e) = copy_recursive(&from, &to) {
+                // Never leave a half-copied tree behind.
+                let _ = std::fs::remove_dir_all(&to);
+                let _ = std::fs::remove_file(&to);
+                return Err(e);
+            }
+            out.push((rel, to));
+        }
+        Ok::<Vec<(String, PathBuf)>, AppError>(out)
+    })
+    .await??;
+    let copied: Vec<serde_json::Value> = copied
+        .iter()
+        .map(|(rel, to)| json!({ "from": rel, "to": state.security.to_rel(to) }))
+        .collect();
+    tracing::info!(count = copied.len(), "copied");
+    Ok(json_response(&json!({ "copied": copied })))
+}
+
+/// A name that is still free inside `dir`.
+///
+/// `photo.jpg` becomes `photo (copy).jpg`, then `photo (copy 2).jpg` and so
+/// on, so a copy never overwrites an existing entry.
+fn unique_name(dir: &Path, name: &str) -> String {
+    if !exists(&dir.join(name)) {
+        return name.to_string();
+    }
+    let (stem, ext) = split_ext(name);
+    for n in 1..=10_000u32 {
+        let candidate = if n == 1 {
+            format!("{stem} (copy){ext}")
+        } else {
+            format!("{stem} (copy {n}){ext}")
+        };
+        if !exists(&dir.join(&candidate)) {
+            return candidate;
+        }
+    }
+    // Fall back to a timestamp so the search always terminates.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("{stem} ({stamp}){ext}")
+}
+
+/// Split a file name into its stem and its extension (the dot included).
+fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    }
+}
+
 /// Move a file or a directory, falling back to a copy when the rename cannot
 /// cross a file system boundary.
 fn move_path(from: &Path, to: &Path) -> AppResult<()> {
@@ -207,6 +317,30 @@ mod tests {
         let dst = dest_of(&root, "b");
         copy_recursive(&root.join("sub"), &dst).unwrap();
         assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"hi");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn splits_extensions() {
+        assert_eq!(split_ext("photo.jpg"), ("photo", ".jpg"));
+        assert_eq!(split_ext("archive.tar.gz"), ("archive.tar", ".gz"));
+        assert_eq!(split_ext("noext"), ("noext", ""));
+        assert_eq!(split_ext(".hidden"), (".hidden", ""));
+    }
+
+    #[test]
+    fn picks_a_free_name() {
+        let root = tmpdir("free");
+        let dir = root.join("d");
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unique_name(&dir, "photo.jpg"), "photo.jpg");
+        fs::write(dir.join("photo.jpg"), b"x").unwrap();
+        assert_eq!(unique_name(&dir, "photo.jpg"), "photo (copy).jpg");
+        fs::write(dir.join("photo (copy).jpg"), b"x").unwrap();
+        assert_eq!(unique_name(&dir, "photo.jpg"), "photo (copy 2).jpg");
+        // Folders are renamed the same way.
+        fs::create_dir_all(dir.join("album")).unwrap();
+        assert_eq!(unique_name(&dir, "album"), "album (copy)");
         let _ = fs::remove_dir_all(&root);
     }
 }

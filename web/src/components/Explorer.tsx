@@ -1,10 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Copy, Download, ExternalLink, FolderOpen, Info, Loader2, X } from 'lucide-react';
+import {
+  ClipboardPaste,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderInput,
+  FolderOpen,
+  Info,
+  Loader2,
+  MoveRight,
+  Scissors,
+  X,
+} from 'lucide-react';
 import type { Entry } from '../types';
 import { api, copyText, downloadArchive } from '../lib/api';
 import {
   clamp,
+  dirname,
   entryBadges,
   formatBytes,
   formatDate,
@@ -12,6 +25,7 @@ import {
   kindLabel,
   thumbSizeFor,
 } from '../lib/format';
+import { DRAG_MIME, readDragPaths, writeDragPaths } from '../lib/dnd';
 import { entryMap, useVisibleEntries } from '../hooks/useListing';
 import { useWorkspace } from '../store/workspace';
 import { Thumb } from './Thumb';
@@ -106,13 +120,19 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
   const readOnly = useWorkspace((s) => s.readOnly);
   const startRename = useWorkspace((s) => s.startRename);
   const cutEntries = useWorkspace((s) => s.cutEntries);
+  const copyEntries = useWorkspace((s) => s.copyEntries);
   const pasteInto = useWorkspace((s) => s.pasteInto);
+  const selectAll = useWorkspace((s) => s.selectAll);
+  const startTransfer = useWorkspace((s) => s.startTransfer);
+  const movePaths = useWorkspace((s) => s.movePaths);
+  const clipboard = useWorkspace((s) => s.clipboard);
 
   const parentRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   const [dims, setDims] = useState<Record<string, Dims>>({});
   const dimsRequested = useRef<Set<string>>(new Set());
   const [band, setBand] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const bandStart = useRef<{ x: number; y: number; base: Set<string>; additive: boolean } | null>(null);
   const suppressClick = useRef(false);
   const scrollTimer = useRef<number | undefined>(undefined);
@@ -271,7 +291,6 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
       const target = entries[i];
       if (extend) selectRange(tabId, paneIdx, target.path, order);
       else setSelection(tabId, paneIdx, [target.path], target.path);
-      setSelection(tabId, paneIdx, extend ? [...new Set([...pane.selection, target.path])] : [target.path], extend ? pane.anchor : target.path);
       useWorkspace.setState((s) => ({
         tabs: s.tabs.map((t) =>
           t.id !== tabId
@@ -385,6 +404,57 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
     setBand({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY });
   };
 
+  // ------------------------------------------------------------ drag & drop
+  const onDragStart = useCallback(
+    (e: Entry, ev: React.DragEvent) => {
+      if (readOnly) return;
+      // Dragging one entry of a multi-selection drags the whole selection.
+      const paths = selected.has(e.path) && selected.size > 1 ? [...selected] : [e.path];
+      writeDragPaths(ev, paths);
+    },
+    [readOnly, selected],
+  );
+
+  const onDragOver = useCallback(
+    (e: Entry, ev: React.DragEvent) => {
+      if (!e.is_dir || readOnly) return;
+      if (!ev.dataTransfer.types.includes(DRAG_MIME)) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      setDropTarget(e.path);
+    },
+    [readOnly],
+  );
+
+  const onDragLeave = useCallback((e: Entry) => {
+    setDropTarget((cur) => (cur === e.path ? null : cur));
+  }, []);
+
+  const onDropOnFolder = useCallback(
+    (e: Entry, ev: React.DragEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setDropTarget(null);
+      if (!e.is_dir) return;
+      const paths = readDragPaths(ev);
+      if (paths.length === 0) return;
+      if (paths.every((p) => dirname(p) === e.path)) {
+        toast('Already in this folder', 'error');
+        return;
+      }
+      void movePaths(paths, e.path);
+    },
+    [movePaths, toast],
+  );
+
+  const dragProps = (e: Entry) => ({
+    draggable: !readOnly,
+    onDragStart: (ev: React.DragEvent) => onDragStart(e, ev),
+    onDragOver: (ev: React.DragEvent) => onDragOver(e, ev),
+    onDragLeave: () => onDragLeave(e),
+    onDrop: (ev: React.DragEvent) => onDropOnFolder(e, ev),
+  });
+
   // ---------------------------------------------------------------- keyboard
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!pane || entries.length === 0) return;
@@ -396,6 +466,18 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
       if (readOnly) return;
       const sel = pane.selection.length ? pane.selection : focusIndex >= 0 ? [entries[focusIndex].path] : [];
       cutEntries(sel);
+      return;
+    }
+    if (mod && !e.altKey && (e.key === 'c' || e.key === 'C')) {
+      e.preventDefault();
+      if (readOnly) return;
+      const sel = pane.selection.length ? pane.selection : focusIndex >= 0 ? [entries[focusIndex].path] : [];
+      copyEntries(sel);
+      return;
+    }
+    if (mod && !e.altKey && (e.key === 'a' || e.key === 'A')) {
+      e.preventDefault();
+      selectAll(tabId, paneIdx, order);
       return;
     }
     if (mod && !e.altKey && (e.key === 'v' || e.key === 'V')) {
@@ -460,6 +542,7 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
   const renderTile = (e: Entry, rowIdx: number, style: React.CSSProperties, w?: number) => {
     const isSel = selected.has(e.path);
     const isFocus = pane?.focus === e.path;
+    const isDrop = dropTarget === e.path;
     const badges = entryBadges(e);
     const stats = e.is_dir ? folderStats[e.path] : undefined;
     const cellW = w ?? cell;
@@ -468,6 +551,7 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
         key={e.path}
         data-path={e.path}
         style={style}
+        {...dragProps(e)}
         onClick={(ev) => onItemClick(e, ev)}
         onDoubleClick={() => onItemDoubleClick(e)}
         onAuxClick={(ev) => {
@@ -481,7 +565,9 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
           isSel
             ? 'bg-sky-500/15 ring-2 ring-inset ring-sky-500'
             : 'hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60'
-        } ${isFocus ? 'outline outline-1 outline-sky-400/60' : ''}`}
+        } ${isFocus ? 'outline outline-1 outline-sky-400/60' : ''} ${
+          isDrop ? 'bg-sky-500/25 ring-2 ring-inset ring-sky-400' : ''
+        }`}
         title={e.name}
       >
         <Thumb
@@ -527,11 +613,13 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
   const renderListRow = (e: Entry, rowIdx: number) => {
     const isSel = selected.has(e.path);
     const isFocus = pane?.focus === e.path;
+    const isDrop = dropTarget === e.path;
     const stats = e.is_dir ? folderStats[e.path] : undefined;
     return (
       <div
         key={e.path}
         data-path={e.path}
+        {...dragProps(e)}
         onClick={(ev) => onItemClick(e, ev)}
         onDoubleClick={() => onItemDoubleClick(e)}
         onAuxClick={(ev) => {
@@ -546,7 +634,9 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
           isSel
             ? 'bg-sky-500/15'
             : 'hover:bg-zinc-200/50 dark:hover:bg-zinc-800/50'
-        } ${isFocus ? 'outline outline-1 outline-sky-400/60' : ''}`}
+        } ${isFocus ? 'outline outline-1 outline-sky-400/60' : ''} ${
+          isDrop ? 'bg-sky-500/25 ring-1 ring-inset ring-sky-400' : ''
+        }`}
       >
         <div className="flex min-w-0 items-center gap-2">
           <Thumb
@@ -713,11 +803,41 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
         </span>
       </div>
 
-      {selectedEntries.length > 0 ? (
+      {selectedEntries.length > 0 || clipboard ? (
         <div className="pointer-events-none absolute bottom-10 left-0 right-0 z-20 flex justify-center">
           <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-zinc-300 bg-white/95 px-3 py-1.5 text-xs shadow-xl backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95">
-            <span className="px-1 font-medium">{selectedEntries.length} selected</span>
-            <button
+            {selectedEntries.length > 0 ? (
+              <>
+                <span className="px-1 font-medium">{selectedEntries.length} selected</span>
+                {readOnly ? null : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => startTransfer(selectedEntries, 'copy')}
+                      className="flex items-center gap-1 rounded-full px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+                      title="Copy the selection into another folder"
+                    >
+                      <FolderInput size={13} /> Copy to…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startTransfer(selectedEntries, 'move')}
+                      className="flex items-center gap-1 rounded-full px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+                      title="Move the selection into another folder"
+                    >
+                      <MoveRight size={13} /> Move to…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cutEntries(selectionPaths)}
+                      className="flex items-center gap-1 rounded-full px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+                      title="Cut the selection (Ctrl+X)"
+                    >
+                      <Scissors size={13} /> Cut
+                    </button>
+                  </>
+                )}
+                <button
               type="button"
               onClick={() => {
                 void downloadArchive(
@@ -782,6 +902,18 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
             >
               <X size={13} />
             </button>
+              </>
+            ) : null}
+            {clipboard ? (
+              <button
+                type="button"
+                onClick={() => void pasteInto(pane.path)}
+                className="flex items-center gap-1 rounded-full px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+                title={`Paste ${clipboard.paths.length} entries into this folder (Ctrl+V)`}
+              >
+                <ClipboardPaste size={13} /> Paste {clipboard.paths.length}
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}

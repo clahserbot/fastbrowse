@@ -4,6 +4,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FolderInput,
   Info,
   Link2,
   MoveRight,
@@ -27,7 +28,7 @@ export const ContextMenu: React.FC = () => {
   const activeId = useWorkspace((s) => s.activeId);
   const readOnly = useWorkspace((s) => s.readOnly);
   const startRename = useWorkspace((s) => s.startRename);
-  const startMove = useWorkspace((s) => s.startMove);
+  const startTransfer = useWorkspace((s) => s.startTransfer);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -51,9 +52,17 @@ export const ContextMenu: React.FC = () => {
   const activeTab = tabs.find((t) => t.id === activeId);
   const siblings =
     activeTab?.kind === 'folder' ? (activeTab.panes[activeTab.activePane]?.entries ?? []) : [];
+  // Right-clicking inside a multi-selection acts on the whole selection.
+  const paneSelection = activeTab?.kind === 'folder' ? (activeTab.panes[activeTab.activePane]?.selection ?? []) : [];
+  const multi = paneSelection.length > 1 && paneSelection.includes(entry.path);
+  const targets: Entry[] = multi
+    ? paneSelection
+        .map((p) => siblings.find((s) => s.path === p))
+        .filter((e): e is Entry => !!e)
+    : [entry];
 
   const w = 232;
-  const h = 300;
+  const h = 340;
   const left = Math.min(x, window.innerWidth - w - 8);
   const top = Math.min(y, window.innerHeight - h - 8);
 
@@ -111,7 +120,12 @@ export const ContextMenu: React.FC = () => {
         <>
           <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-800" />
           {item('Rename…', <Pencil size={13} />, () => startRename(entry), 'F2')}
-          {item('Move to…', <MoveRight size={13} />, () => startMove([entry]))}
+          {item(multi ? `Copy ${targets.length} selected to…` : 'Copy to…', <FolderInput size={13} />, () =>
+            startTransfer(targets, 'copy'),
+          )}
+          {item(multi ? `Move ${targets.length} selected to…` : 'Move to…', <MoveRight size={13} />, () =>
+            startTransfer(targets, 'move'),
+          )}
         </>
       )}
       <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-800" />

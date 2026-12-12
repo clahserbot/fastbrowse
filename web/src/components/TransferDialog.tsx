@@ -1,33 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Folder, Loader2, MoveRight } from 'lucide-react';
+import { ChevronRight, Copy, Folder, Loader2, MoveRight } from 'lucide-react';
 import type { Entry } from '../types';
 import { api } from '../lib/api';
 import { dirname } from '../lib/format';
-import { useWorkspace } from '../store/workspace';
+import { useWorkspace, type TransferMode } from '../store/workspace';
 
 /**
- * Move dialog: pick the destination folder for the selected entries. The
+ * Transfer dialog: copy or move the selected entries into another folder. The
  * folder list is browsed like a file manager, and the path can also be typed
  * to reach a folder that is not in the list.
  */
-export const MoveDialog: React.FC = () => {
-  const targets = useWorkspace((s) => s.moveTarget);
-  const cancel = useWorkspace((s) => s.cancelMove);
-  const commit = useWorkspace((s) => s.commitMove);
+export const TransferDialog: React.FC = () => {
+  const target = useWorkspace((s) => s.transferTarget);
+  const cancel = useWorkspace((s) => s.cancelTransfer);
+  const commit = useWorkspace((s) => s.commitTransfer);
   const [dest, setDest] = useState('');
+  const [mode, setMode] = useState<TransferMode>('move');
   const [folders, setFolders] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!targets || targets.length === 0) return;
-    setDest(dirname(targets[0].path));
+    if (!target || target.entries.length === 0) return;
+    setDest(dirname(target.entries[0].path));
+    setMode(target.mode);
     setError(null);
-  }, [targets]);
+  }, [target]);
 
   useEffect(() => {
-    if (!targets || targets.length === 0) return;
+    if (!target || target.entries.length === 0) return;
     let cancelled = false;
     setLoading(true);
     void api
@@ -46,11 +48,11 @@ export const MoveDialog: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [dest, targets]);
+  }, [dest, target]);
 
-  if (!targets || targets.length === 0) return null;
+  if (!target || target.entries.length === 0) return null;
 
-  const names = targets.map((t) => t.name);
+  const names = target.entries.map((t) => t.name);
   const label = names.length === 1 ? names[0] : `${names.length} entries`;
   const parent = dirname(dest);
 
@@ -62,8 +64,26 @@ export const MoveDialog: React.FC = () => {
       }}
     >
       <div className="w-[min(560px,92vw)] overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-700 dark:bg-zinc-900">
-        <div className="border-b border-zinc-200 px-4 py-3 text-sm font-medium dark:border-zinc-800">
-          Move <span className="text-zinc-500">{label}</span> to
+        <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3 text-sm font-medium dark:border-zinc-800">
+          <span className="min-w-0 truncate">
+            {mode === 'copy' ? 'Copy' : 'Move'} <span className="text-zinc-500">{label}</span> to
+          </span>
+          <div className="flex shrink-0 items-center rounded-md bg-zinc-200/70 p-0.5 dark:bg-zinc-800">
+            {(['copy', 'move'] as TransferMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMode(m)}
+                className={`rounded px-2 py-0.5 text-xs capitalize ${
+                  mode === m
+                    ? 'bg-white text-sky-600 shadow-sm dark:bg-zinc-700 dark:text-sky-400'
+                    : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
@@ -77,7 +97,7 @@ export const MoveDialog: React.FC = () => {
               }
               if (e.key === 'Enter') {
                 e.preventDefault();
-                void commit(dest);
+                void commit(dest, mode);
               }
             }}
             spellCheck={false}
@@ -130,10 +150,11 @@ export const MoveDialog: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => void commit(dest)}
+            onClick={() => void commit(dest, mode)}
             className="flex items-center gap-1.5 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
           >
-            <MoveRight size={13} /> Move here
+            {mode === 'copy' ? <Copy size={13} /> : <MoveRight size={13} />}
+            {mode === 'copy' ? 'Copy here' : 'Move here'}
           </button>
         </div>
       </div>

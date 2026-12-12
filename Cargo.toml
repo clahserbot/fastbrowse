@@ -1,6 +1,6 @@
 [package]
 name = "fastbrowse"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 rust-version = "1.82"
 description = "Ultra-fast self-hosted media & file explorer (single static binary, embedded React UI)"

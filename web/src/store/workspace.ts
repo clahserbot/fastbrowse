@@ -11,6 +11,10 @@ export type ViewMode = 'grid' | 'gallery' | 'list';
 export type SortKey = 'name' | 'size' | 'mtime' | 'type' | 'duration';
 export type MediaFilter = 'all' | 'image' | 'video' | 'audio' | 'doc';
 export type Theme = 'dark' | 'light';
+/** Whether a transfer relocates the entries or duplicates them. */
+export type TransferMode = 'copy' | 'move';
+/** Whether the clipboard holds duplicates (copy) or the originals (cut). */
+export type ClipboardMode = 'copy' | 'cut';
 
 export interface PaneMeta {
   name: string;
@@ -239,21 +243,27 @@ export function invalidateAllListings(drop = false): void {
 }
 
 /**
- * Move entries into another folder and refresh both the folders the entries
- * came from and the destination.
+ * Copy or move entries into another folder and refresh both the folders the
+ * entries came from and the destination.
  */
-async function moveEntries(
+async function transferEntries(
   paths: string[],
   dest: string,
+  mode: TransferMode,
   get: () => WorkspaceState,
 ): Promise<void> {
   try {
-    await api.move(paths, dest);
-    get().toast(paths.length === 1 ? 'Moved' : `Moved ${paths.length} entries`);
+    if (mode === 'copy') {
+      await api.copy(paths, dest);
+      get().toast(paths.length === 1 ? 'Copied' : `Copied ${paths.length} entries`);
+    } else {
+      await api.move(paths, dest);
+      get().toast(paths.length === 1 ? 'Moved' : `Moved ${paths.length} entries`);
+    }
     for (const p of paths) invalidateListings(dirname(p), true);
     invalidateListings(dest, true);
   } catch (e) {
-    get().toast(e instanceof Error ? e.message : 'move failed', 'error');
+    get().toast(e instanceof Error ? e.message : `${mode} failed`, 'error');
   }
 }
 
@@ -410,10 +420,10 @@ export interface WorkspaceState {
   readOnly: boolean;
   /** The entry that is being renamed, if the rename dialog is open. */
   renameTarget: Entry | null;
-  /** The entries that are being moved, if the move dialog is open. */
-  moveTarget: Entry[] | null;
-  /** The entries that were cut and wait to be pasted. */
-  cutPaths: string[] | null;
+  /** The entries that are being copied or moved, if the transfer dialog is open. */
+  transferTarget: { entries: Entry[]; mode: TransferMode } | null;
+  /** The entries that were copied or cut and wait to be pasted. */
+  clipboard: { paths: string[]; mode: ClipboardMode } | null;
 
   init: () => void;
   persist: () => void;
@@ -478,11 +488,14 @@ export interface WorkspaceState {
   startRename: (entry: Entry) => void;
   cancelRename: () => void;
   commitRename: (name: string) => Promise<void>;
-  startMove: (entries: Entry[]) => void;
-  cancelMove: () => void;
-  commitMove: (dest: string) => Promise<void>;
+  startTransfer: (entries: Entry[], mode: TransferMode) => void;
+  cancelTransfer: () => void;
+  commitTransfer: (dest: string, mode?: TransferMode) => Promise<void>;
+  copyEntries: (paths: string[]) => void;
   cutEntries: (paths: string[]) => void;
   pasteInto: (dest: string) => Promise<void>;
+  /** Move entries into a folder — used by the drag & drop gesture. */
+  movePaths: (paths: string[], dest: string) => Promise<void>;
 
   // server events
   onFsEvent: (path: string) => void;
@@ -555,8 +568,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   ready: false,
   readOnly: true,
   renameTarget: null,
-  moveTarget: null,
-  cutPaths: null,
+  transferTarget: null,
+  clipboard: null,
 
   init: () => {
     if (get().ready) return;
@@ -1123,29 +1136,41 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  startMove: (entries) => set({ moveTarget: entries, contextMenu: null }),
+  startTransfer: (entries, mode) => set({ transferTarget: { entries, mode }, contextMenu: null }),
 
-  cancelMove: () => set({ moveTarget: null }),
+  cancelTransfer: () => set({ transferTarget: null }),
 
-  commitMove: async (dest) => {
-    const targets = get().moveTarget;
-    if (!targets || targets.length === 0) return;
-    const paths = targets.map((t) => t.path);
-    set({ moveTarget: null });
-    await moveEntries(paths, dest, get);
+  commitTransfer: async (dest, mode) => {
+    const target = get().transferTarget;
+    if (!target || target.entries.length === 0) return;
+    const paths = target.entries.map((t) => t.path);
+    const m = mode ?? target.mode;
+    set({ transferTarget: null });
+    await transferEntries(paths, dest, m, get);
+  },
+
+  copyEntries: (paths) => {
+    if (paths.length === 0) return;
+    set({ clipboard: { paths, mode: 'copy' } });
+    get().toast(paths.length === 1 ? 'Copied — paste with Ctrl+V' : `Copied ${paths.length} entries`);
   },
 
   cutEntries: (paths) => {
     if (paths.length === 0) return;
-    set({ cutPaths: paths });
+    set({ clipboard: { paths, mode: 'cut' } });
     get().toast(paths.length === 1 ? 'Cut — paste with Ctrl+V' : `Cut ${paths.length} entries`);
   },
 
   pasteInto: async (dest) => {
-    const paths = get().cutPaths;
-    if (!paths || paths.length === 0) return;
-    set({ cutPaths: null });
-    await moveEntries(paths, dest, get);
+    const clip = get().clipboard;
+    if (!clip || clip.paths.length === 0) return;
+    set({ clipboard: null });
+    await transferEntries(clip.paths, dest, clip.mode === 'cut' ? 'move' : 'copy', get);
+  },
+
+  movePaths: async (paths, dest) => {
+    if (paths.length === 0) return;
+    await transferEntries(paths, dest, 'move', get);
   },
 
   // -------------------------------------------------------- server events
