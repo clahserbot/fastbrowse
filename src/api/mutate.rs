@@ -44,6 +44,12 @@ pub struct CopyRequest {
     pub dest: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DeleteRequest {
+    /// The paths of the entries to delete, relative to the root.
+    pub paths: Vec<String>,
+}
+
 /// Check that a name can be used as a single path component.
 fn valid_name(name: &str) -> AppResult<&str> {
     if name.is_empty() || name == "." || name == ".." {
@@ -209,6 +215,59 @@ pub async fn copy_entries(
         .collect();
     tracing::info!(count = copied.len(), "copied");
     Ok(json_response(&json!({ "copied": copied })))
+}
+
+/// Delete entries from the served root — for real: the bytes are gone.
+///
+/// A file is unlinked, a folder is removed with everything below it. The
+/// operation is confined to the root (the root itself can never be deleted),
+/// symlinks are removed as links and never followed, and the server's own
+/// cache directory is protected.
+pub async fn delete_entries(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DeleteRequest>,
+) -> AppResult<Response> {
+    if state.cli.read_only {
+        return Err(AppError::bad("fastbrowse is read-only: mutations are disabled"));
+    }
+    if req.paths.is_empty() {
+        return Err(AppError::bad("no entries to delete"));
+    }
+    if req.paths.len() > MAX_MOVE_PATHS {
+        return Err(AppError::bad("too many entries to delete"));
+    }
+    let mut deleted: Vec<String> = Vec::new();
+    let mut failed: Vec<serde_json::Value> = Vec::new();
+    for rel in &req.paths {
+        match delete_one(&state, rel) {
+            Ok(()) => {
+                let _ = state.index.delete_path(rel);
+                state.invalidate(rel).await;
+                tracing::info!(path = %rel, "deleted");
+                deleted.push(rel.clone());
+            }
+            Err(e) => failed.push(json!({ "path": rel, "error": e.to_string() })),
+        }
+    }
+    Ok(json_response(&json!({ "deleted": deleted, "failed": failed })))
+}
+
+/// Remove one entry from the disk.
+fn delete_one(state: &AppState, rel: &str) -> AppResult<()> {
+    let (parent, name) = state.security.resolve_parent(rel)?;
+    if state.security.is_ignored(&parent) {
+        return Err(AppError::Forbidden);
+    }
+    let target = parent.join(&name);
+    let meta = std::fs::symlink_metadata(&target)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        // A symlink is unlinked as the link itself — its target is never
+        // touched.
+        std::fs::remove_file(&target)?;
+    } else {
+        std::fs::remove_dir_all(&target)?;
+    }
+    Ok(())
 }
 
 /// A name that is still free inside `dir`.

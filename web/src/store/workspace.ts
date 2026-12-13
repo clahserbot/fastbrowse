@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Entry, FolderStats, ListResponse, StreamMode } from '../types';
+import type { DeleteTarget, Entry, FolderStats, ListResponse, StreamMode } from '../types';
 import { api } from '../lib/api';
 import { basename, dirname, joinPath } from '../lib/format';
 
@@ -424,6 +424,10 @@ export interface WorkspaceState {
   transferTarget: { entries: Entry[]; mode: TransferMode } | null;
   /** The entries that were copied or cut and wait to be pasted. */
   clipboard: { paths: string[]; mode: ClipboardMode } | null;
+  /** The entries that are about to be deleted, if the delete dialog is open. */
+  deleteTarget: DeleteTarget[] | null;
+  /** Whether the duplicate finder is open. */
+  duplicatesOpen: boolean;
 
   init: () => void;
   persist: () => void;
@@ -496,6 +500,14 @@ export interface WorkspaceState {
   pasteInto: (dest: string) => Promise<void>;
   /** Move entries into a folder — used by the drag & drop gesture. */
   movePaths: (paths: string[], dest: string) => Promise<void>;
+  /** Ask for the confirmation of a deletion. */
+  startDelete: (entries: DeleteTarget[]) => void;
+  cancelDelete: () => void;
+  /** Delete the entries of the confirmation from the disk. */
+  commitDelete: () => Promise<void>;
+  /** Open the duplicate finder. */
+  openDuplicates: () => void;
+  closeDuplicates: () => void;
 
   // server events
   onFsEvent: (path: string) => void;
@@ -570,6 +582,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   renameTarget: null,
   transferTarget: null,
   clipboard: null,
+  deleteTarget: null,
+  duplicatesOpen: false,
 
   init: () => {
     if (get().ready) return;
@@ -1172,6 +1186,48 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (paths.length === 0) return;
     await transferEntries(paths, dest, 'move', get);
   },
+
+  // ----------------------------------------------------------- deletion
+  startDelete: (entries) => set({ deleteTarget: entries.length ? entries : null, contextMenu: null }),
+
+  cancelDelete: () => set({ deleteTarget: null }),
+
+  commitDelete: async () => {
+    const target = get().deleteTarget;
+    if (!target || target.length === 0) return;
+    const paths = target.map((t) => t.path);
+    set({ deleteTarget: null });
+    try {
+      const res = await api.delete(paths);
+      const gone = new Set(res.deleted);
+      for (const p of res.deleted) invalidateListings(dirname(p), true);
+      // The deleted entries must not stay selected.
+      set((s) => ({
+        tabs: s.tabs.map((t) => ({
+          ...t,
+          panes: t.panes.map((p) => ({
+            ...p,
+            selection: p.selection.filter((x) => !gone.has(x)),
+            focus: p.focus && gone.has(p.focus) ? null : p.focus,
+          })),
+        })),
+      }));
+      if (res.failed.length) {
+        get().toast(
+          `${res.deleted.length} deleted, ${res.failed.length} failed: ${res.failed[0].error}`,
+          'error',
+        );
+      } else {
+        get().toast(res.deleted.length === 1 ? 'Deleted' : `Deleted ${res.deleted.length} entries`);
+      }
+    } catch (e) {
+      get().toast(e instanceof Error ? e.message : 'delete failed', 'error');
+    }
+  },
+
+  openDuplicates: () => set({ duplicatesOpen: true }),
+
+  closeDuplicates: () => set({ duplicatesOpen: false }),
 
   // -------------------------------------------------------- server events
   onFsEvent: (path) => {

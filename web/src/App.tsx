@@ -8,6 +8,8 @@ import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu } from './components/ContextMenu';
 import { RenameDialog } from './components/RenameDialog';
 import { TransferDialog } from './components/TransferDialog';
+import { DeleteDialog } from './components/DeleteDialog';
+import { DuplicatesDialog } from './components/DuplicatesDialog';
 import { QuickLook } from './components/QuickLook';
 import { HUD } from './components/HUD';
 import { Toasts } from './components/Toasts';
@@ -94,6 +96,8 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         if (s.renameTarget) s.cancelRename();
         else if (s.transferTarget) s.cancelTransfer();
+        else if (s.deleteTarget) s.cancelDelete();
+        else if (s.duplicatesOpen) s.closeDuplicates();
         else if (s.quickLook) s.setQuickLook(null);
         else if (s.paletteOpen) s.setPalette(false);
         else if (s.contextMenu) s.setContextMenu(null);
@@ -177,6 +181,8 @@ export const App: React.FC = () => {
       <ContextMenu />
       <RenameDialog />
       <TransferDialog />
+      <DeleteDialog />
+      <DuplicatesDialog />
       <HUD />
       <Toasts />
     </div>

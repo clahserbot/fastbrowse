@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUp,
   Columns,
+  CopyCheck,
   Grid,
   LayoutGrid,
   List,
@@ -55,6 +56,7 @@ export const Toolbar: React.FC<Props> = ({ tabId, paneIdx }) => {
   const setTheme = useWorkspace((s) => s.setTheme);
   const toggleSidebar = useWorkspace((s) => s.toggleSidebar);
   const toggleHud = useWorkspace((s) => s.toggleHud);
+  const openDuplicates = useWorkspace((s) => s.openDuplicates);
 
   if (!pane) return null;
   const canBack = pane.index > 0;
@@ -201,6 +203,14 @@ export const Toolbar: React.FC<Props> = ({ tabId, paneIdx }) => {
         }`}
       >
         <Columns size={15} />
+      </button>
+      <button
+        type="button"
+        title="Find duplicate files"
+        onClick={openDuplicates}
+        className="rounded p-1.5 text-zinc-500 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"
+      >
+        <CopyCheck size={15} />
       </button>
       <button
         type="button"

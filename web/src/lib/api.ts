@@ -1,5 +1,6 @@
 import type {
   ArchiveListing,
+  DuplicateResponse,
   FolderStats,
   ListResponse,
   MetaItem,
@@ -72,6 +73,7 @@ export const url = {
     `/api/stream?${qs({ path, v: ver, t: Math.max(0, Math.floor(t)), mode, q })}`,
   probe: (path: string) => `/api/probe?${qs({ path })}`,
   archiveList: (path: string) => `/api/archive-list?${qs({ path })}`,
+  duplicates: (path: string, kind: string) => `/api/duplicates?${qs({ path, kind })}`,
   stats: () => '/api/stats',
   events: () => '/api/events',
 };
@@ -140,6 +142,12 @@ export const api = {
   /** Copy entries into another folder of the library (the sources stay). */
   copy: (paths: string[], dest: string) =>
     postJson<{ copied: { from: string; to: string }[] }>('/api/copy', { paths, dest }),
+  /** Delete entries from the disk — for real, there is no trash. */
+  delete: (paths: string[]) =>
+    postJson<{ deleted: string[]; failed: { path: string; error: string }[] }>('/api/delete', { paths }),
+  /** Find the groups of byte-identical files below a folder. */
+  duplicates: (path: string, kind: string, signal?: AbortSignal) =>
+    getJson<DuplicateResponse>(url.duplicates(path, kind), signal),
 };
 
 function filenameFromDisposition(header: string | null): string | null {

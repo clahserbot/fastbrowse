@@ -1,6 +1,7 @@
 //! HTTP API surface: router, shared helpers and the read-only guard.
 
 pub mod download;
+pub mod duplicates;
 pub mod fs;
 pub mod media;
 pub mod mutate;
@@ -138,7 +139,10 @@ async fn read_only_guard(
         Method::POST => {
             path == "/api/download-archive"
                 || (!state.cli.read_only
-                    && (path == "/api/rename" || path == "/api/move" || path == "/api/copy"))
+                    && (path == "/api/rename"
+                        || path == "/api/move"
+                        || path == "/api/copy"
+                        || path == "/api/delete"))
         }
         _ => false,
     };
@@ -165,6 +169,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tree", get(fs::tree))
         .route("/api/search", get(fs::search))
         .route("/api/folder-stats", get(fs::folder_stats))
+        .route("/api/duplicates", get(duplicates::find))
         .route("/api/stats", get(fs::stats))
         .route("/api/probe", get(media::probe))
         .route("/api/meta-batch", post(media::meta_batch))
@@ -188,6 +193,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rename", post(mutate::rename))
         .route("/api/move", post(mutate::move_entries))
         .route("/api/copy", post(mutate::copy_entries))
+        .route("/api/delete", post(mutate::delete_entries))
         .fallback(assets::handler)
         .layer(middleware::from_fn_with_state(state.clone(), read_only_guard))
         .with_state(state)

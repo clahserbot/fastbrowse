@@ -129,6 +129,12 @@ CREATE TABLE IF NOT EXISTS files(
 CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent);
 CREATE INDEX IF NOT EXISTS idx_files_name ON files(name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_files_kind ON files(kind);
+CREATE TABLE IF NOT EXISTS hashes(
+  path      TEXT PRIMARY KEY,
+  size      INTEGER NOT NULL,
+  mtime_ns  INTEGER NOT NULL,
+  hash      TEXT NOT NULL
+) WITHOUT ROWID;
 "#;
 
 /// Columns that must survive a cheap re-stat when the file itself did not change.
@@ -370,6 +376,30 @@ impl Index {
         scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.path.cmp(&b.0.path)));
         scored.truncate(limit);
         Ok(scored)
+    }
+
+    /// The cached content hash of a file, valid while size and mtime match.
+    pub fn cached_hash(&self, rel: &str, size: u64, mtime_ns: i64) -> Option<String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare_cached("SELECT hash FROM hashes WHERE path=?1 AND size=?2 AND mtime_ns=?3")
+            .ok()?;
+        stmt.query_row(params![rel, size as i64, mtime_ns], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Remember the content hash of a file.
+    pub fn put_hash(&self, rel: &str, size: u64, mtime_ns: i64, hash: &str) -> AppResult<()> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO hashes (path,size,mtime_ns,hash) VALUES (?1,?2,?3,?4) \
+             ON CONFLICT(path) DO UPDATE SET size=excluded.size, \
+             mtime_ns=excluded.mtime_ns, hash=excluded.hash",
+        )?;
+        stmt.execute(params![rel, size as i64, mtime_ns, hash])?;
+        Ok(())
     }
 
     pub fn file_count(&self) -> u64 {

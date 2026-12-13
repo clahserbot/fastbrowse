@@ -29,6 +29,7 @@ export const ContextMenu: React.FC = () => {
   const readOnly = useWorkspace((s) => s.readOnly);
   const startRename = useWorkspace((s) => s.startRename);
   const startTransfer = useWorkspace((s) => s.startTransfer);
+  const startDelete = useWorkspace((s) => s.startDelete);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -129,16 +130,25 @@ export const ContextMenu: React.FC = () => {
         </>
       )}
       <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-800" />
-      <button
-        type="button"
-        disabled
-        title="The server runs in read-only mode"
-        className="flex w-full cursor-not-allowed items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-zinc-400"
-      >
-        <Trash2 size={13} />
-        <span className="flex-1">Delete</span>
-        <span className="text-[10px]">read-only</span>
-      </button>
+      {readOnly ? (
+        <button
+          type="button"
+          disabled
+          title="The server runs in read-only mode"
+          className="flex w-full cursor-not-allowed items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-zinc-400"
+        >
+          <Trash2 size={13} />
+          <span className="flex-1">Delete</span>
+          <span className="text-[10px]">read-only</span>
+        </button>
+      ) : (
+        item(
+          multi ? `Delete ${targets.length} selected` : 'Delete…',
+          <Trash2 size={13} />,
+          () => startDelete(targets.map((t) => ({ path: t.path, name: t.name, is_dir: t.is_dir }))),
+          'Del',
+        )
+      )}
     </div>
   );
 };

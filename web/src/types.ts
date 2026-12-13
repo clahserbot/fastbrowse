@@ -80,6 +80,43 @@ export interface SearchResponse {
   took_ms: number;
 }
 
+/** The minimal shape the delete confirmation needs. */
+export interface DeleteTarget {
+  path: string;
+  name: string;
+  is_dir: boolean;
+}
+
+export interface DuplicateFile {
+  path: string;
+  name: string;
+  size: number;
+  kind: MediaKind;
+  /** Milliseconds since the Unix epoch. */
+  mtime: number;
+  mtime_ns: number;
+  /** Immutable browser-cache token `<mtime_ns>_<size>`. */
+  ver: string;
+}
+
+export interface DuplicateGroup {
+  /** The BLAKE3 hash of the content — the same for every copy. */
+  hash: string;
+  size: number;
+  count: number;
+  /** Bytes that would be freed when only one copy is kept. */
+  wasted: number;
+  files: DuplicateFile[];
+}
+
+export interface DuplicateResponse {
+  scope: string;
+  kind: string;
+  scanned: number;
+  groups: DuplicateGroup[];
+  took_ms: number;
+}
+
 export interface FolderStats {
   path: string;
   size: number;

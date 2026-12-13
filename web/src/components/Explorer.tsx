@@ -11,6 +11,7 @@ import {
   Loader2,
   MoveRight,
   Scissors,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { Entry } from '../types';
@@ -125,6 +126,7 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
   const selectAll = useWorkspace((s) => s.selectAll);
   const startTransfer = useWorkspace((s) => s.startTransfer);
   const movePaths = useWorkspace((s) => s.movePaths);
+  const startDelete = useWorkspace((s) => s.startDelete);
   const clipboard = useWorkspace((s) => s.clipboard);
 
   const parentRef = useRef<HTMLDivElement | null>(null);
@@ -530,6 +532,17 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
         e.preventDefault();
         if (!readOnly && focusIndex >= 0) startRename(entries[focusIndex]);
         break;
+      case 'Delete': {
+        e.preventDefault();
+        if (readOnly) return;
+        const sel = pane.selection.length ? pane.selection : focusIndex >= 0 ? [entries[focusIndex].path] : [];
+        const targets = sel
+          .map((p) => entries.find((x) => x.path === p))
+          .filter((x): x is Entry => !!x)
+          .map((x) => ({ path: x.path, name: x.name, is_dir: x.is_dir }));
+        if (targets.length) startDelete(targets);
+        break;
+      }
       default:
         break;
     }
@@ -834,6 +847,18 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
                       title="Cut the selection (Ctrl+X)"
                     >
                       <Scissors size={13} /> Cut
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        startDelete(
+                          selectedEntries.map((e) => ({ path: e.path, name: e.name, is_dir: e.is_dir })),
+                        )
+                      }
+                      className="flex items-center gap-1 rounded-full px-2 py-1 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      title="Delete the selection from the disk (Del)"
+                    >
+                      <Trash2 size={13} /> Delete
                     </button>
                   </>
                 )}

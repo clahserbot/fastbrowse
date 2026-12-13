@@ -356,6 +356,50 @@ fn apply_filter(entries: Vec<Entry>, filter: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// Collect the subfolders of a directory for the sidebar tree.
+///
+/// Hidden entries (a leading dot) belong to the library and are listed like
+/// every other folder — they are simply sorted in front of the visible ones.
+fn tree_nodes(abs: &Path, rel: &str) -> Vec<TreeNode> {
+    let mut out = Vec::new();
+    let rd = match std::fs::read_dir(abs) {
+        Ok(rd) => rd,
+        Err(_) => return out,
+    };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_dir() && !ft.is_symlink() {
+            continue;
+        }
+        let path = e.path();
+        if ft.is_symlink() && !path.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        let has_children = std::fs::read_dir(&path)
+            .map(|rd| {
+                rd.flatten().any(|c| {
+                    c.file_type()
+                        .map(|t| t.is_dir() || t.is_symlink())
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        let child = util::join_rel(rel, &name);
+        out.push(TreeNode {
+            name,
+            path: child,
+            is_dir: true,
+            has_children,
+        });
+        if out.len() >= 5_000 {
+            break;
+        }
+    }
+    out.sort_by(|a, b| natural(&a.name, &b.name));
+    out
+}
+
 // ---------------------------------------------------------------------------
 // /api/tree
 // ---------------------------------------------------------------------------
@@ -371,49 +415,7 @@ pub async fn tree(
     }
     let abs = t.abs.clone();
     let rel2 = t.rel.clone();
-    let nodes = tokio::task::spawn_blocking(move || -> AppResult<Vec<TreeNode>> {
-        let mut out = Vec::new();
-        let rd = match std::fs::read_dir(&abs) {
-            Ok(rd) => rd,
-            Err(_) => return Ok(out),
-        };
-        for e in rd.flatten() {
-            let Ok(ft) = e.file_type() else { continue };
-            if !ft.is_dir() && !ft.is_symlink() {
-                continue;
-            }
-            let path = e.path();
-            if ft.is_symlink() && !path.is_dir() {
-                continue;
-            }
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
-                continue;
-            }
-            let has_children = std::fs::read_dir(&path)
-                .map(|rd| {
-                    rd.flatten().any(|c| {
-                        c.file_type()
-                            .map(|t| t.is_dir() || t.is_symlink())
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false);
-            out.push(TreeNode {
-                name,
-                path: util::join_rel(&rel2, &e.file_name().to_string_lossy()),
-                is_dir: true,
-                has_children,
-            });
-            if out.len() >= 5_000 {
-                break;
-            }
-        }
-        out.sort_by(|a, b| natural(&a.name, &b.name));
-        Ok(out)
-    })
-    .await
-    .map_err(AppError::from)??;
+    let nodes = tokio::task::spawn_blocking(move || tree_nodes(&abs, &rel2)).await?;
 
     Ok(json_response(&json!({
         "path": t.rel,
@@ -957,4 +959,39 @@ async fn prewarm_dir(state: &Arc<AppState>, abs: &Path, rel: &str, media: &[Row]
         let _ = crate::api::media::folder_mosaic(state, &t, Lane::Low, dir_token).await;
     }
     let _ = abs;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("fb_fs_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn the_tree_lists_hidden_folders() {
+        let root = tmpdir("tree");
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden/inner")).unwrap();
+        std::fs::create_dir_all(root.join("visible")).unwrap();
+        std::fs::write(root.join("visible/file.txt"), b"x").unwrap();
+
+        let names: Vec<String> = tree_nodes(&root, "").into_iter().map(|n| n.name).collect();
+        assert!(names.contains(&".hidden".to_string()), "{names:?}");
+        assert!(names.contains(&"visible".to_string()), "{names:?}");
+
+        // The hidden folder is a node of its own and its children are found.
+        let nodes = tree_nodes(&root, "");
+        let hidden = nodes.iter().find(|n| n.name == ".hidden").unwrap();
+        assert!(hidden.has_children);
+        assert_eq!(hidden.path, ".hidden");
+        assert!(tree_nodes(&root.join(".hidden"), ".hidden")
+            .iter()
+            .any(|n| n.name == "inner"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
