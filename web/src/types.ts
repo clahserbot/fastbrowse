@@ -245,3 +245,18 @@ export type ServerEvent =
   | { type: 'stats'; path: string; size: number; files: number; dirs: number };
 
 export type ThumbSize = 'sm' | 'md' | 'lg';
+
+/** One entry of an encryption or decryption run. */
+export interface CryptoEntry {
+  path: string;
+  output: string;
+  bytes: number;
+  is_dir: boolean;
+}
+
+/** The answer of `/api/encrypt` and `/api/decrypt`. */
+export interface CryptoResponse {
+  encrypted?: CryptoEntry[];
+  decrypted?: CryptoEntry[];
+  failed: { path: string; error: string }[];
+}

@@ -7,10 +7,12 @@ import {
   FolderInput,
   Info,
   Link2,
+  Lock,
   MoveRight,
   PanelRightOpen,
   Pencil,
   Trash2,
+  Unlock,
 } from 'lucide-react';
 import type { Entry } from '../types';
 import { copyText, url } from '../lib/api';
@@ -30,6 +32,7 @@ export const ContextMenu: React.FC = () => {
   const startRename = useWorkspace((s) => s.startRename);
   const startTransfer = useWorkspace((s) => s.startTransfer);
   const startDelete = useWorkspace((s) => s.startDelete);
+  const startCrypto = useWorkspace((s) => s.startCrypto);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -127,6 +130,14 @@ export const ContextMenu: React.FC = () => {
           {item(multi ? `Move ${targets.length} selected to…` : 'Move to…', <MoveRight size={13} />, () =>
             startTransfer(targets, 'move'),
           )}
+          {item(multi ? `Encrypt ${targets.length} selected` : 'Encrypt…', <Lock size={13} />, () =>
+            startCrypto('encrypt', targets),
+          )}
+          {targets.every((t) => t.name.endsWith('.age'))
+            ? item(multi ? `Decrypt ${targets.length} selected` : 'Decrypt…', <Unlock size={13} />, () =>
+                startCrypto('decrypt', targets),
+              )
+            : null}
         </>
       )}
       <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-800" />

@@ -9,6 +9,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { RenameDialog } from './components/RenameDialog';
 import { TransferDialog } from './components/TransferDialog';
 import { DeleteDialog } from './components/DeleteDialog';
+import { CryptoDialog } from './components/CryptoDialog';
 import { DuplicatesDialog } from './components/DuplicatesDialog';
 import { QuickLook } from './components/QuickLook';
 import { HUD } from './components/HUD';
@@ -182,6 +183,7 @@ export const App: React.FC = () => {
       <RenameDialog />
       <TransferDialog />
       <DeleteDialog />
+      <CryptoDialog />
       <DuplicatesDialog />
       <HUD />
       <Toasts />

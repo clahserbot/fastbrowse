@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod cache;
 mod cli;
+mod crypto;
 mod error;
 mod index;
 mod lanes;

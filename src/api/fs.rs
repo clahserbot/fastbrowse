@@ -19,6 +19,7 @@ use crate::api::{json_response, query_get, query_u64, target};
 use crate::error::{AppError, AppResult};
 use crate::index::{self, FsChange, Row};
 use crate::lanes::{CancelToken, Lane};
+use crate::security::Security;
 use crate::state::AppState;
 use crate::types::{Entry, FolderStats, ListResponse, SearchHit, SearchResponse, ServerEvent, TreeNode};
 use crate::util::{self, MediaKind};
@@ -79,7 +80,7 @@ pub async fn list(
     let descending = order == "desc";
     let mut listing = tokio::task::spawn_blocking(move || -> AppResult<ListResponse> {
         let t0 = Instant::now();
-        let mut entries = read_dir_entries(&state2, &abs, &rel2)?;
+        let mut entries = read_dir_entries(&state2.security, &abs, &rel2)?;
         let t_read = t0.elapsed();
         // Index enrichment (codecs, dimensions, recursive sizes) is only needed
         // for the rows we return — or for every row when sorting by duration —
@@ -154,7 +155,7 @@ pub async fn list(
 /// ext4, ~540 ms on overlayfs) so it is deliberately kept *sequential*: on
 /// overlayfs / network filesystems a parallel stat storm measured 20x slower
 /// than the sequential loop because every call takes the same inode lock.
-pub fn read_dir_entries(state: &AppState, abs: &Path, rel: &str) -> AppResult<Vec<Entry>> {
+pub fn read_dir_entries(security: &Security, abs: &Path, rel: &str) -> AppResult<Vec<Entry>> {
     let rd = std::fs::read_dir(abs)?;
     let mut names: Vec<String> = Vec::with_capacity(256);
     let mut mov_stems: HashSet<String> = HashSet::new();
@@ -162,11 +163,11 @@ pub fn read_dir_entries(state: &AppState, abs: &Path, rel: &str) -> AppResult<Ve
     // Pass 1: readdir only, no syscalls beyond getdents.
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if state.security.is_ignored(&e.path()) {
+        if security.is_ignored(&e.path()) {
             continue; // our own cache directory, never listed
         }
         let Ok(ft) = e.file_type() else { continue };
-        if ft.is_symlink() && !state.security.is_inside(&e.path()) {
+        if ft.is_symlink() && !security.is_inside(&e.path()) {
             // A symlink escaping the served root is never exposed.
             continue;
         }
@@ -992,6 +993,32 @@ mod tests {
         assert!(tree_nodes(&root.join(".hidden"), ".hidden")
             .iter()
             .any(|n| n.name == "inner"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_listing_shows_hidden_entries_of_subfolders() {
+        let root = tmpdir("hidden");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join(".hidden"), b"x").unwrap();
+        std::fs::write(root.join("sub/.hidden"), b"x").unwrap();
+        std::fs::write(root.join("sub/visible.txt"), b"x").unwrap();
+
+        let security = Security::new(&root).unwrap();
+        let root_names: Vec<String> = read_dir_entries(&security, &root, "")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(root_names.contains(&".hidden".to_string()), "{root_names:?}");
+
+        let names: Vec<String> = read_dir_entries(&security, &root.join("sub"), "sub")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(names.contains(&".hidden".to_string()), "{names:?}");
+        assert!(names.contains(&"visible.txt".to_string()), "{names:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

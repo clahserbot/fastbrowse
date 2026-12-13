@@ -15,6 +15,8 @@ export type Theme = 'dark' | 'light';
 export type TransferMode = 'copy' | 'move';
 /** Whether the clipboard holds duplicates (copy) or the originals (cut). */
 export type ClipboardMode = 'copy' | 'cut';
+/** Whether the entries are encrypted or decrypted. */
+export type CryptoMode = 'encrypt' | 'decrypt';
 
 export interface PaneMeta {
   name: string;
@@ -426,6 +428,8 @@ export interface WorkspaceState {
   clipboard: { paths: string[]; mode: ClipboardMode } | null;
   /** The entries that are about to be deleted, if the delete dialog is open. */
   deleteTarget: DeleteTarget[] | null;
+  /** The entries that are about to be encrypted or decrypted. */
+  cryptoTarget: { mode: CryptoMode; entries: Entry[] } | null;
   /** Whether the duplicate finder is open. */
   duplicatesOpen: boolean;
 
@@ -505,6 +509,11 @@ export interface WorkspaceState {
   cancelDelete: () => void;
   /** Delete the entries of the confirmation from the disk. */
   commitDelete: () => Promise<void>;
+  /** Ask for the password of an encryption or decryption run. */
+  startCrypto: (mode: CryptoMode, entries: Entry[]) => void;
+  cancelCrypto: () => void;
+  /** Encrypt or decrypt the entries of the dialog with the given password. */
+  commitCrypto: (password: string) => Promise<void>;
   /** Open the duplicate finder. */
   openDuplicates: () => void;
   closeDuplicates: () => void;
@@ -583,6 +592,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   transferTarget: null,
   clipboard: null,
   deleteTarget: null,
+  cryptoTarget: null,
   duplicatesOpen: false,
 
   init: () => {
@@ -1222,6 +1232,38 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       }
     } catch (e) {
       get().toast(e instanceof Error ? e.message : 'delete failed', 'error');
+    }
+  },
+
+  // ----------------------------------------------------------- encryption
+  startCrypto: (mode, entries) =>
+    set({ cryptoTarget: entries.length ? { mode, entries } : null, contextMenu: null }),
+
+  cancelCrypto: () => set({ cryptoTarget: null }),
+
+  commitCrypto: async (password) => {
+    const target = get().cryptoTarget;
+    if (!target || target.entries.length === 0) return;
+    const paths = target.entries.map((e) => e.path);
+    set({ cryptoTarget: null });
+    try {
+      const res =
+        target.mode === 'encrypt'
+          ? await api.encrypt(paths, password)
+          : await api.decrypt(paths, password);
+      const done = target.mode === 'encrypt' ? (res.encrypted ?? []) : (res.decrypted ?? []);
+      for (const d of done) invalidateListings(dirname(d.output), true);
+      if (res.failed.length) {
+        get().toast(
+          `${done.length} done, ${res.failed.length} failed: ${res.failed[0].error}`,
+          'error',
+        );
+      } else if (done.length) {
+        const label = target.mode === 'encrypt' ? 'Encrypted' : 'Decrypted';
+        get().toast(done.length === 1 ? `${label} ${done[0].output}` : `${label} ${done.length} entries`);
+      }
+    } catch (e) {
+      get().toast(e instanceof Error ? e.message : 'the operation failed', 'error');
     }
   },
 

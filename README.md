@@ -342,6 +342,8 @@ end-to-end response from ~50 ms to ~35 ms; media, SSE and archive streams are ne
 | `POST /api/move` | `{ "paths": [...], "dest": "..." }` moves files and folders into a folder of the root |
 | `POST /api/copy` | `{ "paths": [...], "dest": "..." }` copies files and folders into a folder of the root |
 | `POST /api/delete` | `{ "paths": [...] }` deletes files and folders from disk inside the root |
+| `POST /api/encrypt` | `{ "paths": [...], "password": "..." }` encrypts files and folders into `<name>.age` / `<name>.tar.age` |
+| `POST /api/decrypt` | `{ "paths": [...], "password": "..." }` decrypts `.age` files and folder archives again |
 | `GET /api/duplicates?path=&kind=all\|image\|video\|audio\|doc` | Byte-identical file groups (size prefilter + BLAKE3) |
 | `GET /api/stats` | Live telemetry (L1/L2 hit rates, lanes, queue depth, index, hwaccel) |
 | `GET /api/events` | Server-sent events: `fs`, `index`, `stats` |
@@ -350,9 +352,9 @@ Every path is canonicalised and must satisfy `canonical_path.starts_with(canonic
 `../` and symlink escapes are rejected on all endpoints. With `--read-only` (default) no mutating
 route exists at all.
 
-`/api/rename`, `/api/move`, `/api/copy` and `/api/delete` are the only mutating routes and they are
-refused while `--read-only` is on (the UI hides the rename, copy, move and delete actions then). All
-four are confined to the served root: the new name may not contain a path separator, an existing
+`/api/rename`, `/api/move`, `/api/copy`, `/api/delete`, `/api/encrypt` and `/api/decrypt` are the only mutating routes and they are
+refused while `--read-only` is on (the UI hides the rename, copy, move, delete and encrypt actions then). All
+of them are confined to the served root: the new name may not contain a path separator, an existing
 entry is never
 overwritten, and a folder cannot be moved or copied into itself or into one of its own subfolders.
 A copy that would collide with an existing name gets a free one instead
@@ -361,6 +363,21 @@ A copy that would collide with an existing name gets a free one instead
 `/api/delete` removes the entries from disk (files and whole folders) and drops them from the index.
 The root itself can never be deleted and every failure is reported per path
 (`{ "deleted": [...], "failed": [{ "path": "...", "error": "..." }] }`).
+
+### Encryption
+
+`/api/encrypt` writes a standard [age](https://age-encryption.org/v1) file next to the original. The
+data is encrypted with XChaCha20-Poly1305, the password is stretched with scrypt (work factor 2^17 =
+128 MiB) and the file is streamed in both directions, so a 100 GB video costs no more memory than a
+text file. A folder is packed into a tar stream first and ends up as `<name>.tar.age`; decrypting it
+unpacks the folder again, and every archive entry is checked — an entry that tries to escape the
+destination folder aborts the whole extraction.
+
+The encrypted copy stays on the device, `age -d file.age` opens it with any other implementation, and
+a wrong password fails without writing anything. The encrypted file and the decrypted plaintext are
+written owner-only (`0600`), and an existing file is never overwritten
+(`photo.jpg` -> `photo (decrypted).jpg`). The original is left untouched by the encryption — delete
+it yourself once the encrypted copy is there.
 
 ---
 

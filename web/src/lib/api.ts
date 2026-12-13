@@ -1,5 +1,6 @@
 import type {
   ArchiveListing,
+  CryptoResponse,
   DuplicateResponse,
   FolderStats,
   ListResponse,
@@ -145,6 +146,12 @@ export const api = {
   /** Delete entries from the disk — for real, there is no trash. */
   delete: (paths: string[]) =>
     postJson<{ deleted: string[]; failed: { path: string; error: string }[] }>('/api/delete', { paths }),
+  /** Encrypt entries with a password — the encrypted copy stays on the device. */
+  encrypt: (paths: string[], password: string) =>
+    postJson<CryptoResponse>('/api/encrypt', { paths, password }),
+  /** Decrypt `.age` entries with a password. */
+  decrypt: (paths: string[], password: string) =>
+    postJson<CryptoResponse>('/api/decrypt', { paths, password }),
   /** Find the groups of byte-identical files below a folder. */
   duplicates: (path: string, kind: string, signal?: AbortSignal) =>
     getJson<DuplicateResponse>(url.duplicates(path, kind), signal),

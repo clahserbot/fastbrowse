@@ -1,5 +1,6 @@
 //! HTTP API surface: router, shared helpers and the read-only guard.
 
+pub mod crypto;
 pub mod download;
 pub mod duplicates;
 pub mod fs;
@@ -142,7 +143,9 @@ async fn read_only_guard(
                     && (path == "/api/rename"
                         || path == "/api/move"
                         || path == "/api/copy"
-                        || path == "/api/delete"))
+                        || path == "/api/delete"
+                        || path == "/api/encrypt"
+                        || path == "/api/decrypt"))
         }
         _ => false,
     };
@@ -194,6 +197,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/move", post(mutate::move_entries))
         .route("/api/copy", post(mutate::copy_entries))
         .route("/api/delete", post(mutate::delete_entries))
+        .route("/api/encrypt", post(crypto::encrypt_entries))
+        .route("/api/decrypt", post(crypto::decrypt_entries))
         .fallback(assets::handler)
         .layer(middleware::from_fn_with_state(state.clone(), read_only_guard))
         .with_state(state)

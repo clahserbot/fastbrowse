@@ -9,9 +9,11 @@ import {
   FolderOpen,
   Info,
   Loader2,
+  Lock,
   MoveRight,
   Scissors,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import type { Entry } from '../types';
@@ -127,6 +129,7 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
   const startTransfer = useWorkspace((s) => s.startTransfer);
   const movePaths = useWorkspace((s) => s.movePaths);
   const startDelete = useWorkspace((s) => s.startDelete);
+  const startCrypto = useWorkspace((s) => s.startCrypto);
   const clipboard = useWorkspace((s) => s.clipboard);
 
   const parentRef = useRef<HTMLDivElement | null>(null);
@@ -848,6 +851,29 @@ export const Explorer: React.FC<Props> = ({ tabId, paneIdx }) => {
                     >
                       <Scissors size={13} /> Cut
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => startCrypto('encrypt', selectedEntries)}
+                      className="flex items-center gap-1 rounded-full px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+                      title="Encrypt the selection with a password — the encrypted copy stays on this device"
+                    >
+                      <Lock size={13} /> Encrypt…
+                    </button>
+                    {selectedEntries.some((e) => e.name.endsWith('.age')) ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          startCrypto(
+                            'decrypt',
+                            selectedEntries.filter((e) => e.name.endsWith('.age')),
+                          )
+                        }
+                        className="flex items-center gap-1 rounded-full px-2 py-1 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+                        title="Decrypt the selection with its password"
+                      >
+                        <Unlock size={13} /> Decrypt…
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() =>

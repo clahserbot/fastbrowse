@@ -191,7 +191,7 @@ pub async fn copy_entries(
         if from.is_dir() && dest.starts_with(&from) {
             return Err(AppError::bad("a folder cannot be copied into itself"));
         }
-        let to = dest.join(unique_name(&dest, &name));
+        let to = dest.join(unique_name(&dest, &name, "copy"));
         jobs.push((rel.clone(), from, to));
     }
     // Copying a tree is blocking I/O: keep it off the async runtime.
@@ -273,17 +273,18 @@ fn delete_one(state: &AppState, rel: &str) -> AppResult<()> {
 /// A name that is still free inside `dir`.
 ///
 /// `photo.jpg` becomes `photo (copy).jpg`, then `photo (copy 2).jpg` and so
-/// on, so a copy never overwrites an existing entry.
-fn unique_name(dir: &Path, name: &str) -> String {
+/// on, so a copy never overwrites an existing entry. `label` names the
+/// operation (`copy`, `decrypted`, ...).
+pub(crate) fn unique_name(dir: &Path, name: &str, label: &str) -> String {
     if !exists(&dir.join(name)) {
         return name.to_string();
     }
     let (stem, ext) = split_ext(name);
     for n in 1..=10_000u32 {
         let candidate = if n == 1 {
-            format!("{stem} (copy){ext}")
+            format!("{stem} ({label}){ext}")
         } else {
-            format!("{stem} (copy {n}){ext}")
+            format!("{stem} ({label} {n}){ext}")
         };
         if !exists(&dir.join(&candidate)) {
             return candidate;
@@ -392,14 +393,14 @@ mod tests {
         let root = tmpdir("free");
         let dir = root.join("d");
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(unique_name(&dir, "photo.jpg"), "photo.jpg");
+        assert_eq!(unique_name(&dir, "photo.jpg", "copy"), "photo.jpg");
         fs::write(dir.join("photo.jpg"), b"x").unwrap();
-        assert_eq!(unique_name(&dir, "photo.jpg"), "photo (copy).jpg");
+        assert_eq!(unique_name(&dir, "photo.jpg", "copy"), "photo (copy).jpg");
         fs::write(dir.join("photo (copy).jpg"), b"x").unwrap();
-        assert_eq!(unique_name(&dir, "photo.jpg"), "photo (copy 2).jpg");
+        assert_eq!(unique_name(&dir, "photo.jpg", "copy"), "photo (copy 2).jpg");
         // Folders are renamed the same way.
         fs::create_dir_all(dir.join("album")).unwrap();
-        assert_eq!(unique_name(&dir, "album"), "album (copy)");
+        assert_eq!(unique_name(&dir, "album", "copy"), "album (copy)");
         let _ = fs::remove_dir_all(&root);
     }
 }
